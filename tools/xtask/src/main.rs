@@ -1313,6 +1313,7 @@ fn cmd_build(args: &[String]) -> Result<(String, Vec<PathBuf>)> {
     let mut command = Command::new(&cargo);
     command.args([
         "build",
+        "--locked",
         "--profile",
         profile,
         "-p",
