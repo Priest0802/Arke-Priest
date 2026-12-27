@@ -1056,3 +1056,54 @@ fn an_installer_needing_approval_is_offered_as_administrator(cx: &mut TestAppCon
     assert!(update_quiet::quit_noted());
     assert!(!cx.update(|_, cx| crate::update::admin_setup_running(cx)));
 }
+
+/// A real-host pilot accepts neither a stale saved auto preference nor a cached installer.
+/// Nothing may become "ready" or be launched on exit.
+#[gpui::test]
+fn fork_pilot_keeps_cached_updates_and_ignores_manual_and_automatic_paths(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("arke-99.0.0-setup.exe");
+    std::fs::write(&file, b"synthetic cached installer").unwrap();
+    cx.update(|cx| {
+        SettingsStore::global(cx).update(cx, |s, cx| s.update(|st| st.update_auto = true, cx));
+        assert!(!update_quiet::pilot_allows(cx));
+        crate::update::auto_changed(cx);
+        crate::update::auto_check(cx);
+        crate::update::start_check(Channel::Stable, cx);
+        crate::update::start_download(release("99.0.0"), cx);
+        update_quiet::found(release("99.0.0"), cx);
+        update_quiet::restore(file.clone(), cx);
+        crate::update::restart(&file, cx);
+        crate::update::update_as_admin(&file, cx);
+        update_quiet::restart_now(cx);
+        assert!(!update_quiet::apply_when_idle(cx));
+        update_quiet::on_quit(cx);
+        assert_eq!(UpdateState::get(cx), UpdateState::Idle);
+    });
+    cx.run_until_parked();
+    assert_eq!(std::fs::read(file).unwrap(), b"synthetic cached installer");
+}
+
+/// The actual fork settings entry point does not offer upstream update actions.
+#[gpui::test]
+fn fork_pilot_settings_has_no_upstream_update_controls(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\o", vec![file("a.txt", 1)]);
+    let (_ws, cx) = setup_workspace(cx, fs, r"C:\o");
+    cx.dispatch_action(crate::workspace::OpenSettings);
+    cx.run_until_parked();
+    settings_category(cx, &t!("settings.about"));
+    expand_card(cx, &t!("update.title"));
+    assert!(!drawn(cx, "update-auto"));
+    assert!(!drawn(cx, "update-check"));
+    assert!(!drawn(cx, "update-channel"));
+    assert!(!drawn(cx, "update-repository"));
+    assert!(!drawn(cx, "update-restart"));
+    screen::connect(cx);
+    let screen = screen::Screen::read(cx);
+    assert!(
+        screen
+            .with_role("Status")
+            .any(|n| n.label() == crate::update::FORK_UPDATES_DISABLED)
+    );
+}

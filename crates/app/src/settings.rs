@@ -1667,7 +1667,7 @@ impl Default for Settings {
             shortcuts: std::collections::BTreeMap::new(),
             recent_commands: Vec::new(),
             update_channel_choice: None,
-            update_auto: true,
+            update_auto: false, // Fork pilot: updates disabled regardless of saved preference.
             update_checked: None,
             update_dismissed: None,
             update_route: String::new(),

@@ -1,3 +1,4 @@
 # Release settings read by `cargo xtask`.
-# repo: GitHub repo (owner/name) that hosts releases; builds check it for updates.
+# Upstream release metadata retained for provenance/tooling only. The fork pilot disables
+# all in-app update checks, downloads and application in crates/app/src/update.rs.
 repo = "Koimsurai/Arke"

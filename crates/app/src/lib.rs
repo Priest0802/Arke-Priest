@@ -734,14 +734,6 @@ fn app_main(mut args: Args) {
         // A download that is waiting (from before Windows restarted) waits again; with
         // automatic updates on it goes in when Arke quits (`update_quiet.rs`).
         if bench.is_none() {
-            let (pending_tx, pending_rx) = flume::bounded(1);
-            explorer::spawn_thread("update-cleanup", move || {
-                let pending = update::clean_up_old();
-                if pending.is_some() {
-                    update_quiet::probe_install_folder();
-                }
-                let _ = pending_tx.send(pending);
-            });
             update_quiet::mark_resident(resident, background);
             cx.on_app_quit(|cx| {
                 // Before the update goes in, which uses up why Arke quits.
@@ -753,23 +745,33 @@ fn app_main(mut args: Args) {
                 async {}
             })
             .detach();
-            cx.spawn(async move |cx| {
-                cx.background_executor()
-                    .timer(Duration::from_secs(15))
-                    .await;
-                if let Ok(Some(file)) = pending_rx.recv_async().await {
-                    cx.update(|cx| update_quiet::restore(file, cx));
-                }
-                // Hourly (`update::CHECK_EVERY_SECS` says why): nothing tells this PC that a
-                // release came out, so there is no event to wait for instead.
-                loop {
-                    cx.update(update::auto_check);
+            if update::FORK_UPDATES_ENABLED {
+                let (pending_tx, pending_rx) = flume::bounded(1);
+                explorer::spawn_thread("update-cleanup", move || {
+                    let pending = update::clean_up_old();
+                    if pending.is_some() {
+                        update_quiet::probe_install_folder();
+                    }
+                    let _ = pending_tx.send(pending);
+                });
+                cx.spawn(async move |cx| {
                     cx.background_executor()
-                        .timer(Duration::from_secs(3600))
+                        .timer(Duration::from_secs(15))
                         .await;
-                }
-            })
-            .detach();
+                    if let Ok(Some(file)) = pending_rx.recv_async().await {
+                        cx.update(|cx| update_quiet::restore(file, cx));
+                    }
+                    // Hourly (`update::CHECK_EVERY_SECS` says why): nothing tells this PC that a
+                    // release came out, so there is no event to wait for instead.
+                    loop {
+                        cx.update(update::auto_check);
+                        cx.background_executor()
+                            .timer(Duration::from_secs(3600))
+                            .await;
+                    }
+                })
+                .detach();
+            }
         }
         let benchmarking = bench.is_some();
         finish_first::init(services.clone(), cx);
