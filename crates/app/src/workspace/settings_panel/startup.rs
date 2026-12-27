@@ -60,6 +60,7 @@ pub(super) fn tray_icon(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElem
 }
 
 pub(super) fn keep_running(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> AnyElement {
+    if crate::standalone_pilot::ENABLED { return card(Icon::Power, t!("settings.keep_running"), Some("Standalone pilot exits when its last window closes.".into()), div().into_any_element()); }
     // Run as administrator or another account alone, this copy never stays in the background
     // (#1118): said, so the switch doesn't seem to do nothing.
     let alone = cx.has_global::<crate::explorer::AdminAlone>();
@@ -200,7 +201,7 @@ pub(super) fn takeover(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> AnyElem
     // on with no way to turn it off.
     let portable = crate::paths::is_portable();
     #[cfg(all(windows, not(test)))]
-    if crate::platform::takeover::recovery_blocked() {
+    if !crate::standalone_pilot::ENABLED && crate::platform::takeover::recovery_blocked() {
         return sub_row(
             "Explorer integration paused after recovery; retain the original recovery snapshot."
                 .into(),

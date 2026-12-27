@@ -392,7 +392,7 @@ pub(crate) use super::port::sys::warm_up_recycle_bin;
 #[cfg(windows)]
 pub(crate) use super::windows::fast_recycle::warm_up as warm_up_recycle_bin;
 #[cfg(windows)]
-pub(crate) use super::windows::run_helper;
+pub(crate) use super::windows::{pilot_parent_is_same_exe, run_helper};
 
 // Arke's process: how it was started. A copy started with rights or restrictions the desktop's
 // programs don't have (Windows: as administrator alone, or with the RedirectionGuard an installer
@@ -408,7 +408,7 @@ pub(crate) use super::port::sys::{
 };
 #[cfg(windows)]
 pub(crate) use super::windows::elevation::{
-    Plan as ElevationPlan, desktop_user_light_theme, plan as elevation_plan, start_unelevated,
+    Plan as ElevationPlan, desktop_user_light_theme, plan as elevation_plan, start_unelevated, token_is_unelevated,
 };
 #[cfg(windows)]
 pub(crate) use super::windows::redirection_guard::{

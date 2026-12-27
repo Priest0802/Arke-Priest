@@ -29,6 +29,9 @@ use crate::theme;
 type ChangeSettings = Box<dyn Fn(&mut Settings)>;
 
 pub(super) fn global_search(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
+    if crate::standalone_pilot::ENABLED {
+        return card(Icon::Search, t!("settings.global_search"), Some("Whole-PC background indexing is disabled in the standalone pilot.".into()), div().into_any_element());
+    }
     card(
         Icon::Search,
         t!("settings.global_search"),

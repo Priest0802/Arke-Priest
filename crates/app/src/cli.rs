@@ -69,9 +69,9 @@ pub(crate) fn print_version() -> std::process::ExitCode {
 
 fn version_line(version: &str, commit: &str) -> String {
     if commit.is_empty() {
-        format!("arke {version}\n")
+        format!("{} {version}\n", crate::standalone_pilot::COMMAND)
     } else {
-        format!("arke {version} ({commit})\n")
+        format!("{} {version} ({commit})\n", crate::standalone_pilot::COMMAND)
     }
 }
 

@@ -654,6 +654,32 @@ pub fn memory_use() -> Option<(u64, u64, u64, u64)> {
     ))
 }
 
+/// Parent process ID of this process, queried from the OS. No environment fallback.
+pub fn parent_process_id() -> Option<u32> {
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+    let me = std::process::id();
+    // SAFETY: process snapshot, no pointers.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.ok()?;
+    // SAFETY: snapshot is an owned unique handle.
+    let snapshot = unsafe { Owned::new(snapshot) };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: size is set, entry is writable.
+    let mut more = unsafe { Process32FirstW(*snapshot, &raw mut entry) }.is_ok();
+    while more {
+        if entry.th32ProcessID == me {
+            return (entry.th32ParentProcessID != 0).then_some(entry.th32ParentProcessID);
+        }
+        // SAFETY: same initialized entry and live snapshot.
+        more = unsafe { Process32NextW(*snapshot, &raw mut entry) }.is_ok();
+    }
+    None
+}
+
 /// How many handles, GDI objects, USER objects and threads this process holds. The first three
 /// are one call each; the thread count lists the system's threads (a snapshot), so read it where
 /// a few milliseconds don't matter (a report, the log, a background thread), never per frame.

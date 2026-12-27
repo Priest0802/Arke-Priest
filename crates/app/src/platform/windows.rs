@@ -260,7 +260,7 @@ fn taskbar_identity() -> (&'static str, &'static Path) {
     let (id, exe) = IDENTITY.get_or_init(|| {
         let exe = std::env::current_exe().unwrap_or_default();
         (
-            app_id::for_exe(&exe, crate::update::installed_by_setup()),
+            app_id::for_exe(&exe, !crate::standalone_pilot::ENABLED && crate::update::installed_by_setup()),
             exe,
         )
     });
@@ -733,6 +733,15 @@ pub(crate) fn run_helper(args: &[String]) -> Option<std::process::ExitCode> {
         Some(folder_com::CHECK_ARG) => Some(folder_com::check_cli()),
         _ => None,
     }
+}
+
+/// For pilot subprocesses, require the live OS-reported parent image at the same
+/// canonical executable path; this additional condition is not an authentication boundary.
+pub(crate) fn pilot_parent_is_same_exe() -> bool {
+    let Some(parent) = arke_platform::windows::process::parent_process_id() else { return false };
+    let Some(parent_exe) = pipe::process_exe(parent) else { return false };
+    let Ok(parent_exe) = std::fs::canonicalize(parent_exe) else { return false };
+    std::env::current_exe().and_then(std::fs::canonicalize).is_ok_and(|own| own == parent_exe)
 }
 
 /// What Windows needs before Arke's process ends: Arke's windows leave the shell's window
@@ -1689,6 +1698,7 @@ impl Shell for WinShell {
     }
 
     fn can_elevate(&self, paths: &[PathBuf]) -> bool {
+        if crate::standalone_pilot::ENABLED { return false; }
         // An Arke already running as administrator (UAC off, the built-in Administrator) has
         // nothing more to ask for.
         static UNELEVATED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -1716,6 +1726,7 @@ impl Shell for WinShell {
             !arke_core::fs::is_ui_thread(),
             "file_op_elevated must not run on the UI thread"
         );
+        if crate::standalone_pilot::ENABLED { return Err(ShellError::Unsupported); }
         fileops::perform_elevated(op, owner, progress).map_err(ShellError::from)
     }
 
@@ -1749,6 +1760,7 @@ impl Shell for WinShell {
             !arke_core::fs::is_ui_thread(),
             "grant_folder_access must not run on the UI thread"
         );
+        if crate::standalone_pilot::ENABLED { return Err(ShellError::Unsupported); }
         folder_continue::grant(path)
     }
 
@@ -3153,11 +3165,11 @@ impl Shell for WinShell {
     }
 
     fn folder_visit(&self, slot: u64, visit: Option<crate::shell::FolderVisit>) {
-        crate::platform::windows::folder_visit::visit(slot, visit);
+        if !crate::standalone_pilot::ENABLED { crate::platform::windows::folder_visit::visit(slot, visit); }
     }
 
     fn folder_revisit(&self, slot: u64) {
-        crate::platform::windows::folder_visit::revisit(slot);
+        if !crate::standalone_pilot::ENABLED { crate::platform::windows::folder_visit::revisit(slot); }
     }
 
     fn beep(&self) {

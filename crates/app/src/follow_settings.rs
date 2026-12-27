@@ -286,6 +286,7 @@ pub(crate) fn follow_win_e_hook(
 
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
+    if crate::standalone_pilot::ENABLED { return; }
     // `ARKE_WIN_E_HOOK` acts as if Windows sent Win+E straight to File Explorer, so the hook can be
     // checked end to end on a PC without that (live checks also set `ARKE_NO_FOLDER_HANDLER`).
     let forced = std::env::var_os("ARKE_WIN_E_HOOK").is_some();

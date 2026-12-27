@@ -1180,7 +1180,11 @@ pub(crate) fn start(
     let remotes = Remotes::new(arke_remote::RemotesConfig {
         known_hosts,
         cache_dir: crate::paths::remote_cache_dir(),
-        secrets: Arc::new(crate::platform::sys::SystemSecrets),
+        secrets: if crate::standalone_pilot::ENABLED {
+            Arc::new(arke_remote::creds::NoSecrets)
+        } else {
+            Arc::new(crate::platform::sys::SystemSecrets)
+        },
         transport,
         portable: system_portable(),
     });
@@ -1194,10 +1198,12 @@ pub(crate) fn start(
         }
     }
     // Passwords saved by host alone, before 0.12.3, go under their location's name.
-    crate::explorer::spawn_thread("remote-saved-passwords", move || {
-        use arke_remote::creds::SecretStore as _;
-        crate::platform::sys::SystemSecrets.adopt_host_passwords(&places);
-    });
+    if !crate::standalone_pilot::ENABLED {
+        crate::explorer::spawn_thread("remote-saved-passwords", move || {
+            use arke_remote::creds::SecretStore as _;
+            crate::platform::sys::SystemSecrets.adopt_host_passwords(&places);
+        });
+    }
     for origin in &store.read(cx).settings.insecure_http {
         if let Some(url) = remote(Path::new(origin)) {
             remotes.set_insecure_allowed(&url, true);

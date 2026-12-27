@@ -32,8 +32,10 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 /// The folder name under each root.
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "standalone-pilot")))]
 pub const APP_DIR: &str = "Arke";
+#[cfg(all(windows, feature = "standalone-pilot"))]
+pub const APP_DIR: &str = "GreyhavenExplorer";
 /// The folder name under each root.
 #[cfg(not(windows))]
 pub const APP_DIR: &str = "arke";
@@ -126,11 +128,11 @@ pub fn own_exe() -> std::io::Result<PathBuf> {
 }
 
 /// The folder next to `arke.exe` that holds everything in portable mode.
-pub const PORTABLE_DATA_DIR: &str = "data";
+pub const PORTABLE_DATA_DIR: &str = if cfg!(feature = "standalone-pilot") { "greyhaven-data" } else { "data" };
 
 /// Names of the marker file that turns portable mode on without a `data` folder (the second for
 /// a file Explorer shows without its extension).
-const PORTABLE_MARKERS: [&str; 2] = ["portable", "portable.txt"];
+const PORTABLE_MARKERS: [&str; 2] = if cfg!(feature = "standalone-pilot") { ["greyhaven-portable", "greyhaven-portable.txt"] } else { ["portable", "portable.txt"] };
 
 /// The `data` folder next to `arke.exe` when this copy is portable, `None` otherwise. Found on
 /// the first call.
@@ -281,6 +283,7 @@ pub(crate) fn bin_usage_dir() -> Option<PathBuf> {
 /// `remote` in Arke's temp folder: where remote files are downloaded to. Always has a value (the
 /// temp folder falls back to the Windows folder, or to `/tmp`).
 pub fn remote_cache_dir() -> PathBuf {
+    if cfg!(feature = "standalone-pilot") && let Some(data) = portable_dir() { return data.join("remote"); }
     std::env::temp_dir().join(APP_DIR).join("remote")
 }
 

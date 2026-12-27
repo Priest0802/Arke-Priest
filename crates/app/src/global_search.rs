@@ -277,13 +277,14 @@ impl GlobalSearch {
 
     /// Turn on global search (writes the setting; `sync` then starts it).
     pub(crate) fn enable(cx: &mut App) {
+        if crate::standalone_pilot::ENABLED { return; }
         SettingsStore::global(cx).update(cx, |s, cx| s.update(|st| st.global_search = true, cx));
     }
 
     fn sync(&mut self, cx: &mut Context<Self>) {
         let store = SettingsStore::global(cx).read(cx);
         let settings = &store.settings;
-        let want = settings.global_search;
+        let want = settings.global_search && !crate::standalone_pilot::ENABLED;
         let skip = settings.search_skip_build_dirs;
         // The history's use is read from other threads too (the integration API's `search`).
         crate::search_history::publish_used(settings.search_history);
