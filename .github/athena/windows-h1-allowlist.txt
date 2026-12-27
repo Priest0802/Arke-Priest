@@ -1,0 +1,8 @@
+arke-app tests::live_preview_save::replace_file_w
+arke-app tests::live_preview_save::temp_file_renamed_over_it
+arke-app tests::live_preview_save::word_rename_dance
+arke-app tests::live_preview_save::written_in_place
+arke-app tests::virtual_drop::zip_folder_items_are_taken_like_a_drop
+arke-platform windows::fast_copy::tests::a_copy_stuck_opening_a_file_returns_once_cancelled
+arke-platform windows::open_together::tests::files_in_different_folders_have_one_default_command
+arke-platform windows::open_together::tests::files_of_one_folder_have_one_default_command
