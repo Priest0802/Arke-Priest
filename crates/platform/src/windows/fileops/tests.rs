@@ -545,6 +545,58 @@ fn permanent_delete_does_not_wait_for_a_windows_prompt() {
     assert!(progress.done.load(std::sync::atomic::Ordering::Relaxed) >= 1);
 }
 
+/// #3011: exercise the actual tracked delete path, including the operation's log summary.
+/// A local NTFS sharing violation must report the locked file without a second holder lookup
+/// and leave the file intact, while deleting the unlocked sibling.
+#[test]
+fn tracked_permanent_delete_reports_a_locked_file_under_deadline() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let sb = Sandbox::new("tracked-locked-delete");
+    sb.file(r"three\held.txt", "held");
+    sb.file(r"three\free.txt", "free");
+    sb.file(r"three\other.txt", "other");
+    let folder = sb.0.join("three");
+    let locked = folder.join("held.txt");
+    let handle = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&locked)
+        .unwrap();
+    let op = FileOp::Delete {
+        paths: vec![folder.clone()],
+        recycle: false,
+    };
+    let progress = Arc::new(crate::types::OpProgress::default());
+    let seen = Arc::clone(&progress);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let _ = tx.send(perform_tracked(&op, None, &seen));
+    });
+    let result = rx.recv_timeout(Duration::from_secs(10));
+    // On regression, cancelling and releasing the synthetic file keeps this test bounded.
+    if result.is_err() {
+        progress.request_cancel();
+    }
+    drop(handle);
+    let (result, undo) = result.expect("locked-file delete did not report within 10 seconds");
+    worker.join().unwrap();
+    assert!(undo.is_none());
+    let Err(PlatformError::Items { failed }) = result else {
+        panic!("expected one locked-file failure");
+    };
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].path, locked);
+    assert_eq!(failed[0].reason, arke_core::failure::FailReason::InUse);
+    assert_eq!(fs::read_to_string(&locked).unwrap(), "held");
+    assert!(!folder.join("free.txt").exists());
+    assert!(!folder.join("other.txt").exists());
+    let log = progress.log.take_line().expect("summary");
+    assert!(
+        log.contains("sharing violation") || log.contains("lock violation"),
+        "{log}"
+    );
+}
+
 /// Runs an operation the way the app does (Arke's progress, no Windows error UI), failing the
 /// test instead of hanging if Windows shows a dialog.
 fn tracked(op: FileOp) -> (Result<OpOutcome, PlatformError>, Option<Undo>) {
