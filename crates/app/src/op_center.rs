@@ -21,6 +21,9 @@ use rust_i18n::t;
 use crate::platform::types::TaskbarProgress;
 use crate::shell::{OpOutcome, OpProgress};
 
+mod transfer_status;
+use transfer_status::{Phase as TransferPhase, Sample as TransferSample, TransferStatus};
+
 /// A running operation gets its bottom-right progress toast only after this long; shorter ones
 /// are just in the top bar's operation center.
 pub(crate) const TOAST_DELAY: Duration = Duration::from_secs(2);
@@ -138,6 +141,8 @@ pub(crate) struct Job {
     /// Since when it is paused, as the last poll saw: the time it stays paused counts for neither
     /// the speed nor the time left ([`OpCenter::tick`]).
     paused_at: Option<Instant>,
+    /// Observed transfer counters and phase for the neutral no-progress message.
+    transfer_status: TransferStatus,
     /// Recent (time, items done, bytes done) samples for speed
     samples: VecDeque<(Instant, u64, u64)>,
 }
@@ -292,9 +297,61 @@ impl Job {
         self.can_pause() && !self.paused() && !self.progress.checking.load(Ordering::Relaxed)
     }
 
+    /// A read-only snapshot of observed progress. Checking, verifying and finishing may
+    /// still be doing real work without a report, so the message makes no claim of a hang.
+    fn transfer_sample(&self) -> Option<TransferSample> {
+        if !self.running()
+            || !matches!(self.verb, "op.copy" | "op.move" | "op.paste")
+            || self.progress.cancel.load(Ordering::Relaxed)
+            || self.progress.pause.is_on()
+            || self.progress.queued.load(Ordering::Relaxed)
+            || self.progress.asking.load(Ordering::Relaxed)
+            || self.admin_shown().is_some()
+            || self.progress.restart.load(Ordering::Relaxed)
+        {
+            return None;
+        }
+        let work = self.progress.work();
+        let items = self.done_items();
+        let bytes = self.progress.bytes.load(Ordering::Relaxed);
+        let phase = if self.progress.checking.load(Ordering::Relaxed) {
+            TransferPhase::Checking
+        } else if self.progress.verifying.load(Ordering::Relaxed) {
+            TransferPhase::Verifying
+        } else if work.is_complete() {
+            TransferPhase::Finishing
+        } else if items == 0 && bytes == 0 && work.done == 0 {
+            TransferPhase::Preparing
+        } else {
+            TransferPhase::Transferring
+        };
+        Some(TransferSample {
+            phase,
+            work_done: work.done,
+            work_total: work.total,
+            in_bytes: work.in_bytes,
+            items,
+            bytes,
+            bytes_total: self.progress.bytes_total.load(Ordering::Relaxed),
+        })
+    }
+
+    fn no_progress_reported(&self) -> bool {
+        self.transfer_status.has_report()
+            && self.transfer_status.no_progress(self.transfer_sample())
+    }
+
     /// How far it got and the time left, to be read out ([`crate::op_news`]): the percent rather
     /// than the items done, and no speed.
     pub(crate) fn spoken_progress(&self) -> String {
+        if self.no_progress_reported() {
+            return format!(
+                "{}{}{}",
+                t!("ops.state_no_progress"),
+                t!("ops.separator"),
+                t!("ops.no_progress_cancel")
+            );
+        }
         let done = match self.fraction() {
             Some(f) if !self.finishing() => {
                 t!("ops.state_percent", percent = Self::percent(f)).into_owned()
@@ -334,6 +391,7 @@ impl Job {
     /// Speed: "MB/s" when bytes are known (copy, move), like Explorer, else items per second.
     pub(crate) fn speed_text(&self) -> Option<String> {
         if !self.running()
+            || self.no_progress_reported()
             || self.progress.cancel.load(Ordering::Relaxed)
             || self.progress.pause.is_on()
             || self.progress.queued.load(Ordering::Relaxed)
@@ -353,10 +411,10 @@ impl Job {
         })
     }
 
-    /// Estimated time left; none while paused. The time spent paused doesn't count (`pace_from`
-    /// moves on by it when the job is resumed).
+    /// Estimated time left; none while paused or no progress is reported. The time spent paused
+    /// doesn't count (`pace_from` moves on by it when the job is resumed).
     pub(crate) fn remaining(&self) -> Option<Duration> {
-        if self.paused_at.is_some() || self.progress.pause.is_on() {
+        if self.paused_at.is_some() || self.progress.pause.is_on() || self.no_progress_reported() {
             return None;
         }
         remaining(f64::from(self.fraction()?), self.pace_from.elapsed())
@@ -502,6 +560,13 @@ impl Job {
             // for the user's choices about them.
             JobState::Running if self.progress.asking.load(Ordering::Relaxed) => {
                 t!("ops.state_asking").into_owned()
+            }
+            JobState::Running if self.no_progress_reported() => {
+                return Detail {
+                    status: t!("ops.state_no_progress").into_owned(),
+                    left: None,
+                    speed: Some(t!("ops.no_progress_cancel").into_owned()),
+                };
             }
             JobState::Running if self.progress.checking.load(Ordering::Relaxed) => {
                 t!("ops.state_checking").into_owned()
@@ -774,6 +839,7 @@ impl OpCenter {
             pace_from: Instant::now(),
             stopping_since: None,
             paused_at: None,
+            transfer_status: TransferStatus::default(),
             samples: VecDeque::new(),
         });
         log::info!("op {id} ({verb}): started");
@@ -1113,6 +1179,7 @@ impl OpCenter {
             job.started = Instant::now();
             job.pace_from = job.started;
             job.samples.clear();
+            job.transfer_status.reset();
             job.was_queued = false;
             job.stopping_since = None;
             job.paused_at = None;
@@ -1315,11 +1382,13 @@ impl OpCenter {
             // Paused: no speed, and the time it stays paused doesn't count toward the time left,
             // which counts from `pace_from`: that moves on by the pause once it is resumed.
             if job.progress.pause.is_on() {
+                job.transfer_status.reset();
                 job.paused_at.get_or_insert(now);
                 job.samples.clear();
                 continue;
             }
             if let Some(since) = job.paused_at.take() {
+                job.transfer_status.reset();
                 job.pace_from += now.duration_since(since);
                 job.samples.clear();
                 continue;
@@ -1328,6 +1397,7 @@ impl OpCenter {
             let queued = job.progress.queued.load(Ordering::Relaxed);
             let was_queued = std::mem::replace(&mut job.was_queued, queued);
             if queued || was_queued {
+                job.transfer_status.reset();
                 job.started = now;
                 job.pace_from = now;
                 job.samples.clear();
@@ -1335,9 +1405,23 @@ impl OpCenter {
             }
             // Its work starts over (#678): what came before counts for neither speed nor time left.
             if job.progress.restart.swap(false, Ordering::Relaxed) {
+                job.transfer_status.reset();
                 job.pace_from = now;
                 job.samples.clear();
                 continue;
+            }
+            let sample = job.transfer_sample();
+            if job.transfer_status.observe(now, sample)
+                && let Some(sample) = sample
+            {
+                log::info!(
+                    "op {} ({}): no progress reported for 30 seconds ({})",
+                    job.id,
+                    job.verb,
+                    sample.phase.log_name()
+                );
+                // Also update the existing screen-reader line once, not on every redraw.
+                self.news.report_no_progress(job, now);
             }
             job.samples
                 .push_back((now, job.done_items(), job.bytes_so_far()));
@@ -1503,6 +1587,7 @@ mod tests {
             pace_from: Instant::now(),
             stopping_since: None,
             paused_at: None,
+            transfer_status: TransferStatus::default(),
             samples: VecDeque::new(),
         };
         assert_eq!(job.detail(), t!("ops.state_preparing"));
@@ -1541,6 +1626,7 @@ mod tests {
             pace_from: Instant::now(),
             stopping_since: None,
             paused_at: None,
+            transfer_status: TransferStatus::default(),
             samples: VecDeque::new(),
         };
         progress.set_work_total(1_572_864_000, true);
@@ -1582,6 +1668,7 @@ mod tests {
             pace_from: Instant::now(),
             stopping_since: None,
             paused_at: None,
+            transfer_status: TransferStatus::default(),
             samples: VecDeque::new(),
         };
         assert_eq!(job.detail(), t!("ops.state_preparing"));
@@ -1613,6 +1700,7 @@ mod tests {
             pace_from: now.checked_sub(Duration::from_secs(20)).unwrap(),
             stopping_since: None,
             paused_at: None,
+            transfer_status: TransferStatus::default(),
             samples: VecDeque::new(),
         };
         progress.done.store(226, Ordering::Relaxed);
@@ -1719,6 +1807,7 @@ mod tests {
             pace_from: Instant::now(),
             stopping_since: None,
             paused_at: None,
+            transfer_status: TransferStatus::default(),
             samples: VecDeque::new(),
         };
         let mut center = OpCenter::default();
@@ -1730,6 +1819,148 @@ mod tests {
         assert_eq!(center.jobs.len(), HISTORY_MAX + 1);
         assert!(center.jobs[0].running(), "running jobs are never evicted");
         assert_eq!(center.jobs[1].id, 6, "the oldest are evicted");
+    }
+
+    fn transfer_status_job(progress: &Arc<OpProgress>, earlier: Instant) -> Job {
+        Job {
+            id: 1,
+            verb: "op.copy",
+            subject: None,
+            progress: Arc::clone(progress),
+            started: earlier,
+            state: JobState::Running,
+            undo: None,
+            redo: None,
+            retry: None,
+            admin: None,
+            failures: None,
+            answers: Vec::new(),
+            was_queued: false,
+            pace_from: earlier,
+            stopping_since: None,
+            paused_at: None,
+            transfer_status: TransferStatus::default(),
+            samples: VecDeque::new(),
+        }
+    }
+
+    /// No-progress visibility is only a report, not an operation outcome or a retry.
+    /// Exercise actual Job methods and the existing center tick with deterministic time.
+    #[test]
+    fn transfer_no_progress_message_suppresses_eta_and_clears_on_activity() {
+        let mut center = OpCenter::default();
+        let progress = Arc::new(OpProgress::default());
+        let now = Instant::now();
+        let earlier = now.checked_sub(Duration::from_secs(60)).unwrap();
+        progress.set_work(arke_platform::types::Work {
+            done: 50,
+            total: 100,
+            in_bytes: true,
+        });
+        center.jobs.push(transfer_status_job(&progress, earlier));
+        let job = &mut center.jobs[0];
+        assert!(job.remaining().is_some(), "ETA exists before inactivity");
+        assert!(!job.no_progress_reported());
+        let sample = job.transfer_sample();
+        job.transfer_status.observe(earlier, sample);
+        assert!(center.tick());
+        let job = &center.jobs[0];
+        assert!(job.no_progress_reported());
+        assert_eq!(job.remaining(), None);
+        assert_eq!(job.speed_text(), None);
+        assert_eq!(
+            job.toast_lines(),
+            (
+                t!("ops.state_no_progress").into_owned(),
+                Some(t!("ops.no_progress_cancel").into_owned()),
+            )
+        );
+        assert!(job.detail().contains(&*t!("ops.state_no_progress")));
+        assert!(
+            job.spoken_progress()
+                .contains(&*t!("ops.no_progress_cancel"))
+        );
+        assert!(
+            center
+                .news
+                .line()
+                .is_some_and(|(_, line)| line.contains(&*t!("ops.state_no_progress")))
+        );
+        assert!(job.running() && job.can_pause());
+        assert!(!progress.cancel.load(Ordering::Relaxed));
+        assert!(job.retry.is_none(), "no outcome was manufactured");
+        let announced = center.news.line().unwrap().0;
+        center.tick();
+        assert_eq!(
+            center.news.line().unwrap().0,
+            announced,
+            "one announcement per episode"
+        );
+
+        // Even an unrounded raw counter change clears the report immediately.
+        progress.add_work_done(1);
+        assert!(!center.jobs[0].no_progress_reported());
+        assert!(center.jobs[0].remaining().is_some());
+        center.tick();
+    }
+
+    #[test]
+    fn transfer_status_excludes_queued_paused_questions_and_restart() {
+        let mut center = OpCenter::default();
+        let progress = Arc::new(OpProgress::default());
+        let now = Instant::now();
+        let earlier = now.checked_sub(Duration::from_secs(60)).unwrap();
+        progress.set_work(arke_platform::types::Work {
+            done: 50,
+            total: 100,
+            in_bytes: true,
+        });
+        center.jobs.push(transfer_status_job(&progress, earlier));
+        // Queued, paused and asking do not count, and cannot show a previous episode.
+        for kind in ["queued", "paused", "asking", "restart"] {
+            let job = &mut center.jobs[0];
+            let sample = job.transfer_sample();
+            job.transfer_status.reset();
+            job.transfer_status.observe(earlier, sample);
+            job.transfer_status.observe(now, sample);
+            assert!(job.no_progress_reported());
+            match kind {
+                "queued" => progress.queued.store(true, Ordering::Relaxed),
+                "paused" => progress.pause.set(true),
+                "asking" => progress.asking.store(true, Ordering::Relaxed),
+                _ => progress.restart.store(true, Ordering::Relaxed),
+            }
+            assert!(job.transfer_sample().is_none(), "{kind}");
+            assert!(!job.no_progress_reported(), "{kind}");
+            center.tick();
+            progress.queued.store(false, Ordering::Relaxed);
+            progress.pause.set(false);
+            progress.asking.store(false, Ordering::Relaxed);
+            progress.restart.store(false, Ordering::Relaxed);
+            center.tick();
+            assert!(
+                !center.jobs[0].no_progress_reported(),
+                "{kind}: fresh episode after resuming"
+            );
+        }
+
+        let job = &mut center.jobs[0];
+        let sample = job.transfer_sample();
+        job.transfer_status.reset();
+        job.transfer_status.observe(earlier, sample);
+        job.transfer_status.observe(now, sample);
+        progress.verifying.store(true, Ordering::Relaxed);
+        assert!(
+            !job.no_progress_reported(),
+            "phase changes reset the message"
+        );
+        assert_eq!(
+            job.transfer_sample().unwrap().phase,
+            TransferPhase::Verifying
+        );
+        progress.verifying.store(false, Ordering::Relaxed);
+        job.verb = "op.delete_permanently";
+        assert!(job.transfer_sample().is_none(), "transfer-only scope");
     }
 
     /// A cancelled job that doesn't stop (stuck in Windows) is let go after a few seconds: its card
@@ -1756,6 +1987,7 @@ mod tests {
             pace_from: Instant::now(),
             stopping_since: None,
             paused_at: None,
+            transfer_status: TransferStatus::default(),
             samples: VecDeque::new(),
         });
         assert!(center.tick(), "running");
@@ -1793,6 +2025,7 @@ mod tests {
             pace_from: Instant::now(),
             stopping_since: None,
             paused_at: None,
+            transfer_status: TransferStatus::default(),
             samples: VecDeque::new(),
         });
         assert!(center.jobs[0].queued());
@@ -1834,6 +2067,7 @@ mod tests {
             pace_from: long_ago,
             stopping_since: None,
             paused_at: None,
+            transfer_status: TransferStatus::default(),
             samples: VecDeque::new(),
         });
         progress.set_work(arke_platform::types::Work {
@@ -1887,6 +2121,7 @@ mod tests {
             pace_from: start.checked_sub(Duration::from_secs(60)).unwrap(),
             stopping_since: None,
             paused_at: None,
+            transfer_status: TransferStatus::default(),
             samples: VecDeque::new(),
         };
         let mut news = crate::op_news::OpNews::default();
@@ -1968,6 +2203,7 @@ mod tests {
             pace_from: long_ago,
             stopping_since: None,
             paused_at: None,
+            transfer_status: TransferStatus::default(),
             samples: VecDeque::new(),
         });
         progress.set_work(arke_platform::types::Work {
@@ -2048,6 +2284,7 @@ mod tests {
             pace_from: Instant::now(),
             stopping_since: None,
             paused_at: None,
+            transfer_status: TransferStatus::default(),
             samples: VecDeque::new(),
         };
         assert_eq!(job.detail(), t!("ops.state_queued"), "no count yet");
@@ -2083,6 +2320,7 @@ mod tests {
             pace_from: Instant::now(),
             stopping_since: None,
             paused_at: None,
+            transfer_status: TransferStatus::default(),
             samples: VecDeque::new(),
         };
         let mut center = OpCenter::default();
@@ -2128,6 +2366,7 @@ mod tests {
                 pace_from: Instant::now(),
                 stopping_since: None,
                 paused_at: None,
+                transfer_status: TransferStatus::default(),
                 samples: VecDeque::new(),
             });
         }

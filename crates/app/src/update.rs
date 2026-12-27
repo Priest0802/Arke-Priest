@@ -1525,7 +1525,9 @@ pub(crate) fn restart(exe: &Path, cx: &mut App) {
 }
 
 fn restart_into(exe: &Path, cx: &mut App) {
-    if require_fork_updates().is_err() {
+    // Production remains compile-time disabled; a synthetic test fixture can exercise the
+    // original failed-launch rollback using only its temporary files.
+    if !crate::update_quiet::pilot_allows(cx) {
         return;
     }
     if is_setup(exe) {
@@ -1602,7 +1604,9 @@ pub(crate) fn update_as_admin(file: &Path, cx: &mut App) {
 }
 
 fn run_as_admin(file: &Path, cx: &mut App) {
-    if require_fork_updates().is_err() {
+    // Allow the injected mock host to exercise approval/decline behavior. The real host
+    // independently rejects fork updates before checking or starting an installer.
+    if !crate::update_quiet::pilot_allows(cx) {
         return;
     }
     if !claim_setup() {

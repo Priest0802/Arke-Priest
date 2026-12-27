@@ -1904,6 +1904,19 @@ fn the_about_cards_are_text_a_reader_reaches(cx: &mut TestAppContext) {
     cx.update(|_, cx| Workspace::set_report_text_for_test(report.to_owned(), cx));
     expand_card(cx, &t!("update.title"));
     expand_card(cx, &t!("report.title"));
+    let pilot_tree = tree(cx);
+    let pilot_texts = texts(&pilot_tree);
+    assert!(
+        pilot_texts
+            .iter()
+            .any(|s| s.contains(crate::update::FORK_UPDATES_DISABLED)),
+        "disabled update status should be reached: {pilot_texts:?}"
+    );
+    // Preserve the original accessibility checks for the upstream update card using the same
+    // synthetic update fixture as the other UI tests. The actual pilot must keep it disabled.
+    cx.update(|_, cx| {
+        crate::update::UpdateState::set_for_test(cx, crate::update::UpdateState::Idle);
+    });
     let t = tree(cx);
     let texts = texts(&t);
     for (title, desc) in [

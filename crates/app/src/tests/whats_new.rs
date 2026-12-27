@@ -1239,7 +1239,10 @@ fn a_new_version_that_cant_start_is_rolled_back(cx: &mut TestAppContext) {
     let exe = dir.join("arke.exe");
     std::fs::write(&exe, b"not a program").unwrap();
     std::fs::write(dir.join("arke.exe.old"), b"the version that runs").unwrap();
-    cx.update(|_, cx| crate::update::restart(&exe, cx));
+    cx.update(|_, cx| {
+        UpdateState::set_for_test(cx, UpdateState::Ready(release("0.4.0"), exe.clone()));
+        crate::update::restart(&exe, cx);
+    });
     cx.run_until_parked();
     assert_eq!(std::fs::read(&exe).unwrap(), b"the version that runs");
     assert!(!dir.join("arke.exe.old").exists());

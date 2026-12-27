@@ -2338,6 +2338,9 @@ const TEST_HOOKS: &[(&str, &str)] = &[
     ("app/properties.rs name_input_for_test", REACHES),
     ("app/update.rs set_for_test", SETS_UP),
     ("app/update_quiet.rs set_host_for_test", SETS_UP),
+    // The disabled pilot cannot enter legacy update scenarios through its UI; this hook only
+    // supplies a synthetic state for tests, never enables a production updater.
+    ("app/update_quiet.rs allow_simulated_ui_for_test", SETS_UP),
     ("app/whats_new.rs set_localized_changelog_for_test", SETS_UP),
     // A release's changelog with highlights, and their pictures, which the build only has for
     // a real release.

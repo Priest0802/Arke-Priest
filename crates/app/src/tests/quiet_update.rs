@@ -1064,6 +1064,10 @@ fn fork_pilot_keeps_cached_updates_and_ignores_manual_and_automatic_paths(cx: &m
     let temp = tempfile::tempdir().unwrap();
     let file = temp.path().join("arke-99.0.0-setup.exe");
     std::fs::write(&file, b"synthetic cached installer").unwrap();
+    let exe = temp.path().join("arke.exe");
+    let old = temp.path().join("arke.exe.old");
+    std::fs::write(&exe, b"synthetic cached program").unwrap();
+    std::fs::write(&old, b"synthetic original program").unwrap();
     cx.update(|cx| {
         SettingsStore::global(cx).update(cx, |s, cx| s.update(|st| st.update_auto = true, cx));
         assert!(!update_quiet::pilot_allows(cx));
@@ -1074,6 +1078,7 @@ fn fork_pilot_keeps_cached_updates_and_ignores_manual_and_automatic_paths(cx: &m
         update_quiet::found(release("99.0.0"), cx);
         update_quiet::restore(file.clone(), cx);
         crate::update::restart(&file, cx);
+        crate::update::restart(&exe, cx);
         crate::update::update_as_admin(&file, cx);
         update_quiet::restart_now(cx);
         assert!(!update_quiet::apply_when_idle(cx));
@@ -1082,6 +1087,8 @@ fn fork_pilot_keeps_cached_updates_and_ignores_manual_and_automatic_paths(cx: &m
     });
     cx.run_until_parked();
     assert_eq!(std::fs::read(file).unwrap(), b"synthetic cached installer");
+    assert_eq!(std::fs::read(exe).unwrap(), b"synthetic cached program");
+    assert_eq!(std::fs::read(old).unwrap(), b"synthetic original program");
 }
 
 /// The actual fork settings entry point does not offer upstream update actions.

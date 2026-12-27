@@ -100,12 +100,14 @@ class Recovery(unittest.TestCase):
         self.save(data)
         self.cli("Plan")
         self.assertEqual(normal(self.load()), normal(data))
-        self.cli("Restore")
-        self.assertEqual(normal(self.load()), normal(self.baseline))
+        self.assertIn("No keys deleted", self.cli("Restore", expect=3))
+        self.assertEqual(normal(self.load())[1], normal(self.baseline)[1])
+        self.assertEqual(set(self.load()["keys"]), set(data["keys"]))
         self.assertEqual(self.snapshot.read_bytes(), immutable)
         self.assertTrue(pathlib.Path(str(self.snapshot)+".recovery-block").is_file())
-        self.cli("Restore")  # retry is harmless
-        self.assertEqual(normal(self.load()), normal(self.baseline))
+        self.cli("Restore", expect=3)  # retry is harmless, and never deletes keys
+        self.assertEqual(normal(self.load())[1], normal(self.baseline)[1])
+        self.assertEqual(set(self.load()["keys"]), set(data["keys"]))
 
     def test_drift_aborts_without_writes(self):
         self.cli("Capture")
@@ -125,6 +127,44 @@ class Recovery(unittest.TestCase):
         self.save(data)
         self.cli("Restore", expect=3)
         self.assertEqual(self.load()["values"], [value(OPEN, "ThirdParty", sz("Keep"))])
+
+    def test_success_when_original_key_shape_preexists(self):
+        # All managed keys already exist: exact value restore and original key shape.
+        integrated(self.baseline)
+        self.baseline["values"] = []
+        self.save(self.baseline)
+        self.cli("Capture")
+        data = self.load()
+        integrated(data)
+        self.save(data)
+        self.cli("Restore")
+        self.assertEqual(normal(self.load()), normal(self.baseline))
+
+    def test_key_created_by_foreign_writer_after_capture_is_retained(self):
+        self.cli("Capture")
+        data = self.load()
+        integrated(data)
+        # Simulate additional data from a foreign writer after capture.
+        # Exact timing is not modeled by the JSON backend; no key-delete call exists.
+        child = OPEN + "\\ForeignChild"
+        add(data, child, "Foreign", raw(3, b"\x00\xff"))
+        add(data, OPEN, "NewValue", sz("Preserve"))
+        self.save(data)
+        self.assertIn("No keys deleted", self.cli("Restore", expect=3))
+        self.assertEqual(normal(self.load())[0], normal(data)[0])
+        self.assertEqual(self.load()["values"], [value(child, "Foreign", raw(3, b"\x00\xff")), value(OPEN, "NewValue", sz("Preserve"))])
+        self.cli("Restore", expect=3)
+
+    def test_original_key_removed_by_foreign_writer_is_not_recreated(self):
+        integrated(self.baseline)
+        self.baseline["values"] = []
+        self.save(self.baseline)
+        self.cli("Capture")
+        data = self.load()
+        data["keys"].remove(OPEN)
+        self.save(data)
+        self.assertIn("1 original keys are now missing", self.cli("Restore", expect=3))
+        self.assertEqual(normal(self.load()), normal(data))
 
     def test_identity_bad_snapshot_and_immutable(self):
         self.cli("Capture")
@@ -164,8 +204,9 @@ class Recovery(unittest.TestCase):
         add(data, key, "", sz("Arke"))
         add(data, key+"\\LocalServer32", "", sz('"' + EXE + '"'))
         self.save(data)
-        self.cli("Restore", scope="Machine")
-        self.assertEqual(normal(self.load()), normal(self.baseline))
+        self.cli("Restore", scope="Machine", expect=3)
+        self.assertEqual(normal(self.load())[1], normal(self.baseline)[1])
+        self.assertEqual(set(self.load()["keys"]), set(data["keys"]))
 
     def test_cannot_capture_existing_integration(self):
         data = self.load()

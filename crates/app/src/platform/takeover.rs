@@ -99,11 +99,16 @@ pub(crate) fn observe_admin_programs<V: 'static>(cx: &mut gpui::Context<V>) -> g
 pub(crate) use super::port::takeover::{
     describe_registration, follow_registration, registration_allowed, restore_cli,
 };
+/// Whether the independent recovery guard blocks any new registration. The test build does not
+/// inspect the real recovery directory.
+#[cfg(all(windows, not(test)))]
+pub(crate) use super::windows::explorer_recovery::guard_present as recovery_blocked;
 #[cfg(windows)]
 pub(crate) use super::windows::folder_handler::{
     describe as describe_registration, follow_registration, give_back_for_missing,
     give_back_on_quit, restore_cli, shell_allowed as registration_allowed,
 };
+
 /// Arke is quitting: elsewhere the registration names no program by its path, so nothing is
 /// given back.
 #[cfg(not(windows))]

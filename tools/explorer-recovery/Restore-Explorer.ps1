@@ -136,10 +136,6 @@ namespace ArkeRecovery {
         static extern int RegCreateKeyExW(IntPtr root,string key,uint reserved,string cls,uint options,int access,IntPtr security,out IntPtr handle,out uint disposition);
         [DllImport("advapi32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
         static extern int RegDeleteValueW(IntPtr key,string name);
-        [DllImport("advapi32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
-        static extern int RegQueryInfoKeyW(IntPtr key,IntPtr cls,IntPtr clsSize,IntPtr reserved,out uint subkeys,IntPtr maxSubkey,IntPtr maxClass,out uint values,IntPtr maxValueName,IntPtr maxValue,IntPtr security,IntPtr time);
-        [DllImport("advapi32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
-        static extern int RegDeleteKeyW(IntPtr root,string key);
         [DllImport("advapi32.dll")]
         static extern int RegCloseKey(IntPtr key);
         static void Check(int c) { if (c != 0) throw new Win32Exception(c); }
@@ -175,15 +171,7 @@ namespace ArkeRecovery {
             try {int c=RegDeleteValueW(h,name);if(!Absent(c))Check(c);}
             finally {RegCloseKey(h);}
         }
-        public static bool DeleteIfEmpty(bool machine,string key) {
-            IntPtr h=Open(machine,key,Read);if(h==IntPtr.Zero)return true;
-            try {
-                uint subkeys,values;
-                Check(RegQueryInfoKeyW(h,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero,out subkeys,IntPtr.Zero,IntPtr.Zero,out values,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero));
-                if(subkeys!=0||values!=0)return false;
-            } finally {RegCloseKey(h);}
-            int c=RegDeleteKeyW(Root(machine),key);if(!Absent(c))Check(c);return true;
-        }
+
     }
 }
 '@
@@ -223,13 +211,6 @@ function Write-Raw([string]$Key,[string]$Name,$Raw) {
         for ($i=0;$i -lt $Raw.data.Length;$i+=2) { $bytes[$i/2] = [Convert]::ToByte($Raw.data.Substring($i,2),16) }
         [ArkeRecovery.Registry]::Set($machine,$Key,$Name,[uint32]$Raw.kind,$bytes)
     }
-}
-function Delete-Empty([string]$Key) {
-    if ($FixturePath) {
-        if (@($fixture.values | Where-Object key -ieq $Key).Count -or @($fixture.keys | Where-Object { $_.StartsWith($Key + '\',[StringComparison]::OrdinalIgnoreCase) }).Count) { return $false }
-        $fixture.keys = @($fixture.keys | Where-Object { $_ -ine $Key }); return $true
-    }
-    [ArkeRecovery.Registry]::DeleteIfEmpty($machine,$Key)
 }
 function Matches-Expected($Spec,$Raw) {
     foreach($expected in $Spec.expected) { if (Equal-Raw $expected $Raw) { return $true } }
@@ -313,7 +294,8 @@ foreach ($item in $changes) {
 }
 $remaining = @()
 foreach($key in $keys) {
-    if ($seenMissing.ContainsKey($key) -and -not (Delete-Empty $key)) { $remaining += $key }
+    # RegDeleteKeyW can delete values added after an emptiness check. Never delete keys.
+    if ($seenMissing.ContainsKey($key) -and (Key-Exists $key)) { $remaining += $key }
 }
 foreach($item in $plan) {
     if (-not (Equal-Raw (Read-Raw $item.key $item.name) $item.prior)) { throw 'Final verification detected drift; snapshot retained' }
@@ -324,7 +306,7 @@ if ($FixturePath) {
     [IO.File]::WriteAllText([IO.Path]::GetFullPath($FixturePath),($fixture | ConvertTo-Json -Depth 12))
 }
 if ($remaining.Count -or $missingOriginalKeys.Count) {
-    Write-Warning 'Managed values restored, but registry key shape has foreign/missing keys. Review required; no recursive deletion performed.'
+    Write-Warning ('Managed values restored; {0} originally missing keys remain, {1} original keys are now missing. No keys deleted. Recovery is incomplete; verify native Explorer behavior and review retained keys.' -f $remaining.Count,$missingOriginalKeys.Count)
     exit 3
 }
 Write-Output 'Verified original managed registry values and key existence. Snapshot retained. Explorer.exe untouched.'

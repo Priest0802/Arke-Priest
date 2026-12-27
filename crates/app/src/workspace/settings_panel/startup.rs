@@ -200,7 +200,7 @@ pub(super) fn takeover(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> AnyElem
     // on with no way to turn it off.
     let portable = crate::paths::is_portable();
     #[cfg(all(windows, not(test)))]
-    if crate::platform::windows::explorer_recovery::guard_present() {
+    if crate::platform::takeover::recovery_blocked() {
         return sub_row(
             "Explorer integration paused after recovery; retain the original recovery snapshot."
                 .into(),
