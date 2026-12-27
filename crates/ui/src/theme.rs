@@ -2813,6 +2813,36 @@ mod tests {
         }
     }
 
+    /// Greyhaven's exact tint and accent, across Light and every Dark shade.
+    #[test]
+    fn greyhaven_palette_keeps_native_contrast() {
+        for (palette, pure) in [
+            (&LIGHT, false),
+            (&DARK, false),
+            (&GRAY, false),
+            (&PURE, true),
+        ] {
+            let (signal, on) = accent_for(hex(0x5de2dd), palette);
+            assert!(contrast(signal, palette.ground) >= ACCENT_CONTRAST);
+            assert!(contrast(signal, palette.surface) >= ACCENT_CONTRAST);
+            assert!(contrast(on, signal) >= 4.5);
+            // Pure Black deliberately bypasses native tints to keep OLED pixels off.
+            let (frame, paper) = if pure {
+                (palette.ground, palette.surface)
+            } else {
+                (
+                    tint_for(hex(0x315b82), palette),
+                    tint_like(hex(0x315b82), palette.surface, PAPER_TINT_CHROMA),
+                )
+            };
+            for bg in [frame, paper] {
+                assert!(contrast(alpha(palette.ink, palette.a_muted), bg) >= 7.0);
+                assert!(contrast(alpha(palette.ink, palette.a_subtle), bg) >= 4.5);
+                assert!(contrast(signal, bg) >= 4.5);
+            }
+        }
+    }
+
     /// Selected rows stand out from the paper the same with any preset accent as with Arke orange.
     #[test]
     fn accent_washes_stand_out_alike() {
