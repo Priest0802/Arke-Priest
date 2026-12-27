@@ -38,7 +38,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use parking_lot::{Condvar, Mutex, MutexGuard};
@@ -212,12 +212,22 @@ fn same_volume(a: &Path, b: &Path) -> bool {
 /// Whether a copy of `sources` is small ([`SMALL_TRANSFER`]): their sizes, with folders counted
 /// through `fs` up to [`SMALL_TRANSFER_ITEMS`] items. Anything that can't be read counts as
 /// large. Background thread; only called for a job that would otherwise wait.
-pub(crate) fn transfer_is_small(fs: &dyn arke_core::Fs, sources: &[PathBuf]) -> bool {
+pub(crate) fn transfer_is_small(
+    fs: &dyn arke_core::Fs,
+    sources: &[PathBuf],
+    cancel: &AtomicBool,
+) -> bool {
     use arke_core::EntryKind;
     use arke_core::fs::SizeItem;
+    if sources.len() > SMALL_TRANSFER_ITEMS || cancel.load(Ordering::Relaxed) {
+        return false;
+    }
     let (mut bytes, mut items) = (0u64, 0usize);
     let mut folders: Vec<PathBuf> = Vec::new();
     for source in sources {
+        if cancel.load(Ordering::Relaxed) {
+            return false;
+        }
         let Ok(entry) = fs.stat(source) else {
             return false;
         };
@@ -227,29 +237,42 @@ pub(crate) fn transfer_is_small(fs: &dyn arke_core::Fs, sources: &[PathBuf]) -> 
             EntryKind::Link { .. } => {}
         }
         items += 1;
-    }
-    while bytes <= SMALL_TRANSFER && items <= SMALL_TRANSFER_ITEMS {
-        let Some(folder) = folders.pop() else {
-            return true;
-        };
-        let mut unreadable = false;
-        let listed = fs.scan_sizes(&folder, &mut |item| match item {
-            SizeItem::File(size) => {
-                bytes = bytes.saturating_add(size);
-                items += 1;
-            }
-            SizeItem::Dir { name, .. } => {
-                folders.push(folder.join(name));
-                items += 1;
-            }
-            SizeItem::Unreadable => unreadable = true,
-            SizeItem::Link | SizeItem::Skip => {}
-        });
-        if listed.is_err() || unreadable {
+        if bytes > SMALL_TRANSFER {
             return false;
         }
     }
-    false
+    while let Some(folder) = folders.pop() {
+        if cancel.load(Ordering::Relaxed) {
+            return false;
+        }
+        let mut stopped = false;
+        let listed = fs.scan_sizes_while(&folder, &mut |item| {
+            if cancel.load(Ordering::Relaxed) || matches!(item, SizeItem::Unreadable) {
+                stopped = true;
+                return false;
+            }
+            // A link is not followed, but it still takes a listing entry to inspect. Stop
+            // when we see the first extra item, so exactly SMALL_TRANSFER_ITEMS remains light.
+            if !matches!(item, SizeItem::Skip) {
+                if items >= SMALL_TRANSFER_ITEMS {
+                    stopped = true;
+                    return false;
+                }
+                items += 1;
+            }
+            match item {
+                SizeItem::File(size) => bytes = bytes.saturating_add(size),
+                SizeItem::Dir { name, .. } => folders.push(folder.join(name)),
+                SizeItem::Link | SizeItem::Skip | SizeItem::Unreadable => {}
+            }
+            stopped = bytes > SMALL_TRANSFER;
+            !stopped
+        });
+        if listed.is_err() || stopped {
+            return false;
+        }
+    }
+    !cancel.load(Ordering::Relaxed)
 }
 
 /// How much earlier than the job a folder may say it was made and still be the job's: a server's
@@ -287,6 +310,8 @@ impl Lands {
 
 struct Waiter {
     ticket: u64,
+    /// The progress address, so Cancel can release a waiter even during blocked sizing.
+    at: usize,
     claim: Claim,
     /// Large transfers on the same drives wait (the setting, read when the job started).
     serialize: bool,
@@ -428,13 +453,16 @@ impl Queue {
         let ticket = state.next_ticket;
         state.waiting.push(Waiter {
             ticket,
+            at: address(progress),
             claim,
             serialize,
         });
         // The jobs already waiting have a new line length to show.
         self.changed.notify_all();
         loop {
-            if progress.cancel.load(Ordering::Relaxed) {
+            if progress.cancel.load(Ordering::Relaxed) || state.waiter_mut(ticket).is_none() {
+                // A cancelled measuring waiter may already have been let go while the lock
+                // was released. A late return cannot rejoin the queue or start a copy.
                 state.take_waiter(ticket);
                 drop(state);
                 progress.queued.store(false, Ordering::Relaxed);
@@ -459,20 +487,8 @@ impl Queue {
                     ticket,
                 });
             }
-            // It would wait: a transfer of unknown size is measured now, once. Small, it is light
-            // and looks again at once; large, it waits as it would have.
-            let sized = state
-                .waiter_mut(ticket)
-                .is_some_and(|w| w.claim.load == Load::Sized);
-            if sized && let Some(measure) = small.take() {
-                let light = MutexGuard::unlocked(&mut state, measure);
-                if let Some(me) = state.waiter_mut(ticket) {
-                    me.claim.load = if light { Load::Light } else { Load::Heavy };
-                }
-                // Jobs behind it may no longer wait for it.
-                self.changed.notify_all();
-                continue;
-            }
+            // Publish the wait before any potentially slow sizing I/O. The job is not
+            // running yet, so its card must not say "Preparing" or offer Pause.
             let place = state
                 .waiting
                 .iter()
@@ -486,6 +502,23 @@ impl Queue {
                 Ordering::Relaxed,
             );
             progress.queued.store(true, Ordering::Relaxed);
+            // It would wait: a transfer of unknown size is measured now, once. Small, it is light
+            // and looks again at once; large, it waits as it would have.
+            let sized = state
+                .waiter_mut(ticket)
+                .is_some_and(|w| w.claim.load == Load::Sized);
+            if !state.paused
+                && sized
+                && let Some(measure) = small.take()
+            {
+                let light = MutexGuard::unlocked(&mut state, measure);
+                if let Some(me) = state.waiter_mut(ticket) {
+                    me.claim.load = if light { Load::Light } else { Load::Heavy };
+                }
+                // Jobs behind it may no longer wait for it.
+                self.changed.notify_all();
+                continue;
+            }
             self.changed.wait_for(&mut state, POLL);
         }
     }
@@ -524,15 +557,21 @@ impl Queue {
         }
     }
 
-    /// The running job with `progress` no longer holds its drives or items: it was cancelled and
-    /// is stuck in Windows (a drive that doesn't answer), so the jobs behind it go on. Its thread
-    /// still lets go of its turn when it comes back, which then does nothing.
+    /// A cancelled job stuck in the system no longer holds its drives or items: this also
+    /// releases a waiting job whose read-only size measurement has not returned. The stale
+    /// waiter cannot start when it returns; a running job's old Turn drop does nothing.
     pub(crate) fn let_go(&self, progress: &OpProgress) {
         let at = address(progress);
         let mut state = self.state.lock();
-        let before = state.running.len();
+        let before_running = state.running.len();
+        let before_waiting = state.waiting.len();
         state.running.retain(|r| r.at != at);
-        let freed = before != state.running.len();
+        state.waiting.retain(|w| w.at != at);
+        let freed_waiter = before_waiting != state.waiting.len();
+        let freed = freed_waiter || before_running != state.running.len();
+        if freed_waiter {
+            progress.queued.store(false, Ordering::Relaxed);
+        }
         drop(state);
         if freed {
             self.changed.notify_all();
@@ -712,6 +751,7 @@ mod tests {
     fn waiter(ticket: u64, claim: Claim) -> Waiter {
         Waiter {
             ticket,
+            at: 0,
             claim,
             serialize: true,
         }
@@ -998,12 +1038,200 @@ mod tests {
         );
         let small = |paths: &[&str]| {
             let sources: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
-            transfer_is_small(&*fs, &sources)
+            transfer_is_small(&*fs, &sources, &AtomicBool::new(false))
         };
         assert!(small(&[r"C:\s\small.txt", r"C:\s\folder"]));
         assert!(!small(&[r"C:\s\big.iso"]), "too big");
         assert!(!small(&[r"C:\s\many"]), "too many to count");
         assert!(!small(&[r"C:\s\missing.txt"]), "unreadable");
+    }
+
+    // A synthetic source list and lazy directory with exact call counts. It has no real files.
+    struct CountingFs {
+        dir: bool,
+        size: u64,
+        listing: usize,
+        stats: std::sync::atomic::AtomicUsize,
+        scanned: std::sync::atomic::AtomicUsize,
+        cancel_at: Option<(usize, Arc<AtomicBool>)>,
+    }
+
+    impl CountingFs {
+        fn new(dir: bool, size: u64, listing: usize) -> Self {
+            Self {
+                dir,
+                size,
+                listing,
+                stats: 0.into(),
+                scanned: 0.into(),
+                cancel_at: None,
+            }
+        }
+    }
+
+    impl arke_core::Fs for CountingFs {
+        fn stat(&self, _: &Path) -> std::io::Result<arke_core::Entry> {
+            self.stats.fetch_add(1, Ordering::Relaxed);
+            Ok(arke_core::Entry::new(
+                "synthetic",
+                if self.dir {
+                    arke_core::EntryKind::Dir
+                } else {
+                    arke_core::EntryKind::File
+                },
+                self.size,
+                None,
+                0,
+            ))
+        }
+
+        fn scan_sizes_while(
+            &self,
+            _: &Path,
+            each: &mut dyn FnMut(arke_core::fs::SizeItem) -> bool,
+        ) -> std::io::Result<()> {
+            for index in 0..self.listing {
+                self.scanned.fetch_add(1, Ordering::Relaxed);
+                if let Some((at, cancel)) = &self.cancel_at
+                    && index == *at
+                {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+                if !each(arke_core::fs::SizeItem::File(self.size)) {
+                    break;
+                }
+            }
+            Ok(())
+        }
+
+        fn read_dir(&self, _: &Path) -> std::io::Result<arke_core::fs::DirIter> {
+            panic!("size probe should not use full directory listing")
+        }
+        fn watch(
+            &self,
+            _: &Path,
+            _: arke_core::fs::WatchCallback,
+        ) -> std::io::Result<Box<dyn Send>> {
+            panic!("not used")
+        }
+        fn read(&self, _: &Path, _: u64) -> std::io::Result<Vec<u8>> {
+            panic!("not used")
+        }
+        fn read_head(&self, _: &Path, _: u64) -> std::io::Result<Vec<u8>> {
+            panic!("not used")
+        }
+    }
+
+    #[test]
+    fn bounded_size_probe_stops_at_limits_and_cancel() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let many: Vec<PathBuf> = (0..SMALL_TRANSFER_ITEMS + 1)
+            .map(|n| PathBuf::from(format!("synthetic-{n}")))
+            .collect();
+        let fs = CountingFs::new(false, 1, 0);
+        assert!(!transfer_is_small(&fs, &many, &cancel));
+        assert_eq!(fs.stats.load(Ordering::Relaxed), 0);
+
+        let fs = CountingFs::new(false, SMALL_TRANSFER + 1, 0);
+        assert!(!transfer_is_small(&fs, &many[..2], &cancel));
+        assert_eq!(fs.stats.load(Ordering::Relaxed), 1);
+
+        let fs = CountingFs::new(false, SMALL_TRANSFER, 0);
+        assert!(
+            transfer_is_small(&fs, &many[..1], &cancel),
+            "exact byte limit"
+        );
+        let fs = CountingFs::new(false, 1, 0);
+        assert!(
+            transfer_is_small(&fs, &many[..SMALL_TRANSFER_ITEMS], &cancel),
+            "exact item limit"
+        );
+
+        let folder = vec![PathBuf::from("synthetic-dir")];
+        let fs = CountingFs::new(true, 1, 100_000);
+        assert!(!transfer_is_small(&fs, &folder, &cancel));
+        assert_eq!(
+            fs.scanned.load(Ordering::Relaxed),
+            SMALL_TRANSFER_ITEMS,
+            "only one extra entry, including the root in the accepted count"
+        );
+
+        let fs = CountingFs::new(true, 1, SMALL_TRANSFER_ITEMS - 1);
+        assert!(
+            transfer_is_small(&fs, &folder, &cancel),
+            "root plus exactly the limit of children"
+        );
+
+        let mut fs = CountingFs::new(true, 1, 100_000);
+        fs.cancel_at = Some((2, Arc::clone(&cancel)));
+        assert!(!transfer_is_small(&fs, &folder, &cancel));
+        assert_eq!(fs.scanned.load(Ordering::Relaxed), 3);
+        let fs = CountingFs::new(false, 1, 0);
+        assert!(!transfer_is_small(&fs, &many[..1], &cancel));
+        assert_eq!(fs.stats.load(Ordering::Relaxed), 0, "already cancelled");
+    }
+
+    /// A measuring waiter must be visibly queued and must not retain either of its disks after
+    /// Cancel's stuck-job fallback. Its late measurement result can never start a transfer.
+    #[test]
+    fn a_cancelled_waiter_stuck_sizing_is_let_go() {
+        use std::sync::mpsc;
+        let queue = Arc::new(Queue::default());
+        let first = OpProgress::default();
+        let _held = queue
+            .enter(heavy(&["disk1"]), true, &first, || false)
+            .unwrap();
+        let sizing = Arc::new(OpProgress::default());
+        let (in_measure, entered) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let worker = {
+            let (queue, sizing) = (Arc::clone(&queue), Arc::clone(&sizing));
+            std::thread::spawn(move || {
+                queue
+                    .enter(
+                        claim(&["disk1", "disk2"], &[], Load::Sized),
+                        true,
+                        &sizing,
+                        || {
+                            in_measure.send(()).unwrap();
+                            let _ = wait.recv();
+                            false
+                        },
+                    )
+                    .is_some()
+            })
+        };
+        entered.recv_timeout(Duration::from_secs(2)).unwrap();
+        let visible = sizing.queued.load(Ordering::Relaxed);
+        let place = sizing.queue_place.load(Ordering::Relaxed);
+
+        let later = Arc::new(OpProgress::default());
+        let (started, result) = mpsc::channel();
+        let later_worker = {
+            let (queue, later) = (Arc::clone(&queue), Arc::clone(&later));
+            std::thread::spawn(move || {
+                let turn = queue.enter(heavy(&["disk2"]), true, &later, || false);
+                started.send(turn.is_some()).unwrap();
+            })
+        };
+        // Without cancellation, the earlier claim must still keep even the free disk in line.
+        let premature = result.recv_timeout(Duration::from_millis(300)).is_ok();
+        sizing.request_cancel();
+        queue.let_go(&sizing);
+        let unblocked = !premature && result.recv_timeout(Duration::from_secs(2)).unwrap_or(false);
+        let _ = release.send(());
+        let late_started = worker.join().unwrap();
+        if !unblocked {
+            later.request_cancel();
+            queue.wake();
+        }
+        later_worker.join().unwrap();
+        assert!(visible, "measuring job must be visibly queued");
+        assert_eq!(place, 1);
+        assert!(!premature, "the queue must preserve fairness before Cancel");
+        assert!(unblocked, "Cancel releases a still-measuring waiter");
+        assert!(!late_started, "a stale waiter must never acquire a turn");
+        assert!(!sizing.queued.load(Ordering::Relaxed));
     }
 
     /// A copy that would wait is measured, once: small, it starts beside the large one; large, it

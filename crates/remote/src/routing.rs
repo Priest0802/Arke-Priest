@@ -17,7 +17,7 @@ use arke_core::archive_fs::{ArchiveFs, FolderFacts, NoArchives};
 use arke_core::archive_path::ArchivePath;
 use arke_core::fs::{
     ChangeCallback, ChangeEvent, DirIter, Fs, HeldUp, Listed, SizeItem, Stale, WatchCallback,
-    WatchEvent, scan_sizes_by_listing,
+    WatchEvent, scan_sizes_by_listing, scan_sizes_by_listing_while,
 };
 use arke_core::site::{Site, off_disk, site_of};
 
@@ -146,6 +146,17 @@ impl Fs for RoutingFs {
             return scan_sizes_by_listing(self, dir, each);
         }
         self.local.scan_sizes(dir, each)
+    }
+
+    fn scan_sizes_while(
+        &self,
+        dir: &Path,
+        each: &mut dyn FnMut(SizeItem) -> bool,
+    ) -> io::Result<()> {
+        if off_disk(dir) {
+            return scan_sizes_by_listing_while(self, dir, each);
+        }
+        self.local.scan_sizes_while(dir, each)
     }
 
     fn archive_facts(&self, folder: &Path) -> io::Result<FolderFacts> {
@@ -310,6 +321,18 @@ mod tests {
             each(arke_core::fs::SizeItem::File(7));
             Ok(())
         }
+        fn scan_sizes_while(
+            &self,
+            _: &Path,
+            each: &mut dyn FnMut(arke_core::fs::SizeItem) -> bool,
+        ) -> io::Result<()> {
+            for size in [7, 11, 13] {
+                if !each(arke_core::fs::SizeItem::File(size)) {
+                    break;
+                }
+            }
+            Ok(())
+        }
     }
 
     /// A folder on the disk, and the archive `pack.zip` in it as a folder.
@@ -328,6 +351,20 @@ mod tests {
 
     fn file(name: &str) -> Entry {
         Entry::new(name, EntryKind::File, 1, None, 0)
+    }
+
+    #[test]
+    fn bounded_local_size_probe_routes_to_the_native_walk() {
+        let fs = routing(Arc::new(OwnWalk));
+        let mut sizes = Vec::new();
+        fs.scan_sizes_while(Path::new(ARCHIVE.0), &mut |item| {
+            if let SizeItem::File(size) = item {
+                sizes.push(size);
+            }
+            sizes.len() < 2
+        })
+        .unwrap();
+        assert_eq!(sizes, [7, 11]);
     }
 
     /// Places in archives are read by the archive code, whatever the disk has under such a path,
