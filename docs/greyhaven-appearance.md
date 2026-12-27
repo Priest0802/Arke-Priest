@@ -32,6 +32,25 @@ visibility, extensions, shortcuts, session and all unrelated settings are preser
 The profile tool changes only the seven appearance keys listed in its source,
 including native Acrylic compatibility marker `backdrop`.
 
+## Native Appearance selector
+
+The fork adds a Greyhaven appearance action row above the native theme settings.
+Open **Settings → Appearance → Greyhaven appearance**, then choose **Solid**
+(recommended), or **Mica Alt** / **Acrylic** if the native window material is available.
+No preset is applied at startup or merely by opening Appearance. The selected
+profile is inferred from the current fields; changing an affected field manually
+shows Custom. Existing settings are saved through the normal application settings
+store, and individual controls keep their native reset behavior. Choosing a
+profile clears only the background image selection; the image file is not removed.
+
+Native profile logic was compiled with Rust 1.100.0 in an isolated settings
+type harness (all six apply/recognize/fallback combinations passed); this is
+not a full application build. The full-app Settings/serialization and GPUI
+interaction regression tests are included but not executed here: offline app
+compilation stopped at an uncached dependency. Native UI compilation, Windows
+visual acceptance and performance benchmarking remain pending. The offline
+preview below remains useful for an isolated portable copy.
+
 ## Preview without modifying an installation
 
 1. Close a disposable/portable test copy of the app; never edit its live settings.
