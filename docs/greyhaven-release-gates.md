@@ -10,6 +10,7 @@ This fork starts from [Arke v0.15.1](https://github.com/Koimsurai/Arke/releases/
 4. Disable upstream automatic updates before the pilot; do not bypass signature validation. A fork-controlled, authenticated update channel, signed artifacts and rollback are separate release gates.
 5. Validate changes using throwaway test files, simulated faults and isolated Windows builds. A passing Linux unit test is not Windows acceptance.
 6. Prefer restrained Greyhaven slate/navy/teal/silver with readable text and a static/opaque low-resource alternative. Preserve native accessibility, keyboard, screen reader and reduced-motion settings.
+7. Support explicit Light and Dark appearance, plus Follow Windows as the system-default mode. System mode must read the user's OS appearance preferences at startup and respond to changes while running, without changing Windows settings. Each appearance mode must work with Solid, Mica and Acrylic where supported; fall back to opaque high-contrast rendering if native glass is unavailable. Validate contrast, controls, and restoration of saved settings across both modes and system transitions.
 
 ## Development sequence
 
