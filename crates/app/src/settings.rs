@@ -25,9 +25,11 @@ use crate::explorer::{IconSize, ViewMode};
 use crate::json_store::{self, Parsed, Step};
 use crate::session_state::SessionKeeper;
 
+mod greyhaven;
 mod groups;
 mod read;
 
+pub(crate) use greyhaven::GreyhavenProfile;
 pub(crate) use groups::FavoriteGroup;
 
 /// Debounce for coalescing consecutive changes into one write.
