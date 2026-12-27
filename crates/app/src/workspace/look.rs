@@ -9,7 +9,7 @@ use gpui::{App, Context, Window, WindowAppearance};
 
 use super::Workspace;
 use crate::explorer::Explorer;
-use crate::settings::SettingsStore;
+use crate::settings::{SettingsStore, ThemeMode};
 use crate::theme;
 
 /// Actual accent color for the setting; `None` is the default Arke orange.
@@ -44,16 +44,12 @@ pub(crate) fn apply_theme(window: &mut Window, cx: &mut App) {
         });
     let look = SettingsStore::global(cx).read(cx).settings.clone();
     let accent = chosen_accent(look.accent);
-    let chosen = match look.theme {
-        crate::settings::ThemeMode::Light => Some(false),
-        crate::settings::ThemeMode::Dark => Some(true),
-        crate::settings::ThemeMode::System => None,
-    };
-    // Run as another account than the desktop's, "System" is the desktop's (#1118).
-    let dark = forced
-        .or(chosen)
-        .or_else(|| crate::platform::sys::desktop_user_light_theme().map(|light| !light))
-        .unwrap_or_else(|| is_dark(window.appearance()));
+    let dark = resolve_dark(
+        forced,
+        look.theme,
+        crate::platform::sys::desktop_user_light_theme,
+        window.appearance(),
+    );
     // First: whether there is a material depends on both, and the accent and tint are worked out
     // against the dark palette.
     if dark != theme::is_dark() {
@@ -109,6 +105,25 @@ pub(crate) fn apply_theme(window: &mut Window, cx: &mut App) {
     }
 }
 
+/// The existing priority: explicit development override, explicit user mode, then the live
+/// system appearance. For another desktop account, use its Windows theme if readable.
+fn resolve_dark(
+    forced: Option<bool>,
+    mode: ThemeMode,
+    desktop_light: impl FnOnce() -> Option<bool>,
+    appearance: WindowAppearance,
+) -> bool {
+    let chosen = match mode {
+        ThemeMode::Light => Some(false),
+        ThemeMode::Dark => Some(true),
+        ThemeMode::System => None,
+    };
+    forced
+        .or(chosen)
+        .or_else(|| desktop_light().map(|light| !light))
+        .unwrap_or_else(|| is_dark(appearance))
+}
+
 const fn is_dark(appearance: WindowAppearance) -> bool {
     matches!(
         appearance,
@@ -127,5 +142,56 @@ impl Workspace {
             crate::window_place::follow_scale(window, cx);
             window.refresh();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_system_mode_tracks_the_live_windows_appearance() {
+        for appearance in [WindowAppearance::Light, WindowAppearance::Dark] {
+            assert!(!resolve_dark(
+                None,
+                ThemeMode::Light,
+                || panic!("no system lookup"),
+                appearance
+            ));
+            assert!(resolve_dark(
+                None,
+                ThemeMode::Dark,
+                || panic!("no system lookup"),
+                appearance
+            ));
+            assert_eq!(
+                resolve_dark(None, ThemeMode::System, || None, appearance),
+                appearance == WindowAppearance::Dark
+            );
+        }
+        assert!(!resolve_dark(
+            None,
+            ThemeMode::System,
+            || Some(true),
+            WindowAppearance::Dark
+        ));
+        assert!(resolve_dark(
+            None,
+            ThemeMode::System,
+            || Some(false),
+            WindowAppearance::Light
+        ));
+        assert!(!resolve_dark(
+            Some(false),
+            ThemeMode::Dark,
+            || panic!("no system lookup"),
+            WindowAppearance::Dark
+        ));
+        assert!(resolve_dark(
+            Some(true),
+            ThemeMode::Light,
+            || panic!("no system lookup"),
+            WindowAppearance::Light
+        ));
     }
 }
