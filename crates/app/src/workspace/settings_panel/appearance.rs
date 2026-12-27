@@ -28,7 +28,8 @@ use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
 use crate::keynav::KeyStop as _;
 use crate::settings::{
-    Accent, DarkShade, Density, FileIcons, Material, Settings, SettingsStore, ThemeMode, Tint,
+    Accent, DarkShade, Density, FileIcons, GreyhavenProfile, Material, Settings, SettingsStore,
+    ThemeMode, Tint,
 };
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme;
@@ -49,6 +50,47 @@ pub(super) fn custom_accent(accent: Accent) -> bool {
     matches!(
         accent,
         Accent::Color(color) if !theme::ACCENT_PRESETS.iter().any(|&(_, preset)| preset == color)
+    )
+}
+
+/// Explicit appearance presets; the existing Settings store and native material renderer do
+/// all work. The current profile is inferred from the live fields, never saved on its own.
+pub(super) fn greyhaven(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
+    let native_glass = theme::mica_available();
+    let label = |profile| match profile {
+        GreyhavenProfile::Solid => t!("material.solid"),
+        GreyhavenProfile::MicaAlt => t!("material.mica_alt"),
+        GreyhavenProfile::Acrylic => t!("material.acrylic"),
+    };
+    let id = |profile| match profile {
+        GreyhavenProfile::Solid => "greyhaven-solid",
+        GreyhavenProfile::MicaAlt => "greyhaven-mica-alt",
+        GreyhavenProfile::Acrylic => "greyhaven-acrylic",
+    };
+    let selected =
+        GreyhavenProfile::current(p.s, native_glass).map_or_else(|| t!("settings.custom"), label);
+    row_over(
+        Icon::Theme,
+        t!("settings.greyhaven"),
+        Some(t!("settings.greyhaven_desc")),
+        Some(selected.into_owned()),
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(theme::s_8())
+            .children(
+                GreyhavenProfile::ALL
+                    .into_iter()
+                    .filter(|profile| profile.available(native_glass))
+                    .map(|profile| {
+                        text_button(id(profile), label(profile), move |_, _, cx| {
+                            set(cx, |settings| {
+                                profile.apply(settings, theme::mica_available())
+                            });
+                        })
+                    }),
+            )
+            .into_any_element(),
     )
 }
 
