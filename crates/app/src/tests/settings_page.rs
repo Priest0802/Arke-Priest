@@ -6,6 +6,51 @@
 
 use super::*;
 
+/// Opening Appearance leaves existing settings alone; selecting an explicit profile uses
+/// the ordinary settings store and does not touch other preferences.
+#[gpui::test]
+fn greyhaven_profile_applies_only_when_selected(cx: &mut TestAppContext) {
+    use crate::settings::{Accent, GreyhavenProfile, SettingsStore, ThemeMode};
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\o", vec![file("a.txt", 1)]);
+    let (_ws, cx) = setup_workspace(cx, fs, r"C:\o");
+    cx.update(|_, cx| {
+        SettingsStore::global(cx).update(cx, |store, cx| {
+            store.update(
+                |settings| {
+                    settings.theme = ThemeMode::Light;
+                    settings.accent = Accent::Windows;
+                    settings.show_extensions = false;
+                    settings.background_opacity = 47;
+                },
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    let before = settings(cx);
+    cx.dispatch_action(crate::workspace::OpenSettings);
+    cx.run_until_parked();
+    settings_category(cx, &t!("settings.appearance"));
+    assert_eq!(
+        settings(cx),
+        before,
+        "opening Appearance applies no profile"
+    );
+    let bounds = cx
+        .debug_bounds("greyhaven-solid")
+        .expect("Solid is always offered");
+    cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    let mut expected = before;
+    GreyhavenProfile::Solid.apply(&mut expected, false);
+    assert_eq!(
+        settings(cx),
+        expected,
+        "only the selected appearance fields change"
+    );
+}
+
 /// Accent hex field: shows the current color, applies only complete codes, and follows changes
 /// made elsewhere. The actual color is process-wide and other tests run concurrently, so only the
 /// setting is checked here; conversion is tested in theme.
