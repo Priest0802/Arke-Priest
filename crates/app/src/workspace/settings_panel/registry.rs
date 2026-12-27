@@ -573,7 +573,14 @@ pub(super) static ROWS: &[Row] = &[
         reset::reset_all_row,
     )
     .words(&["defaults", "factory"]),
-    // Appearance.
+    // Appearance: an action row. Individual appearance fields still own their normal resets.
+    Row::new(
+        (P::Appearance, G::Colors, 5),
+        "greyhaven",
+        "settings.greyhaven",
+        appearance::greyhaven,
+    )
+    .words(&["preset", "glass", "navy", "teal", "theme"]),
     Row::new(
         (P::Appearance, G::Colors, 10),
         "theme",
