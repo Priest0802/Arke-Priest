@@ -14,6 +14,8 @@ This fork starts from [Arke v0.15.1](https://github.com/Koimsurai/Arke/releases/
 
 ## Development sequence
 
+Maintain general safety fixes separately from optional Greyhaven appearance and identity assets. Verify the general base first; layer the optional edition after baseline acceptance, avoiding private workstation configuration in public source. All release and recovery gates still apply to the resulting private or public build.
+
 - [ ] Verify source provenance and current dependency lock; document upstream baseline and issue triage.
 - [ ] Resolve or explicitly disable affected high-risk workflows. Test behavior via the same entry point users invoke; negative tests must prove the destination and source remain intact.
 - [ ] Add standalone Explorer recovery, integration preflight and crash/update/uninstall rollback tests.
