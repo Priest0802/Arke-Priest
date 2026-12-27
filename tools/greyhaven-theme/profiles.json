@@ -1,0 +1,14 @@
+{
+  "base": {
+    "theme": "dark",
+    "dark_shade": "black",
+    "accent": "#5de2dd",
+    "tint": "#315b82",
+    "background_image": null
+  },
+  "materials": {
+    "solid": {"material": "solid"},
+    "mica-alt": {"material": "mica_alt"},
+    "acrylic": {"material": "mica", "backdrop": "acrylic"}
+  }
+}
