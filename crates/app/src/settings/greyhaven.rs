@@ -3,7 +3,7 @@
 //! Explicit Greyhaven appearance choices. There is no new setting or startup migration:
 //! each choice applies only existing appearance fields through the normal Settings store.
 
-use super::{Accent, DarkShade, Material, Settings, ThemeMode, Tint};
+use super::{Accent, Material, Settings, Tint};
 
 const SEA_GLASS: Accent = Accent::Color(0x5de2dd);
 const NAVY: Tint = Tint::Color(0x315b82);
@@ -33,9 +33,9 @@ impl GreyhavenProfile {
 
     /// Nothing is applied by merely opening Appearance. On explicit choice, the existing
     /// store saves these fields in one update; unavailable glass falls back to Solid.
+    /// Light, Dark, Follow System and the preferred dark shade are independent of a material
+    /// profile and must not be changed here.
     pub(crate) fn apply(self, settings: &mut Settings, native_glass: bool) {
-        settings.theme = ThemeMode::Dark;
-        settings.dark_shade = DarkShade::Black;
         settings.accent = SEA_GLASS;
         settings.tint = NAVY;
         settings.material = if self.available(native_glass) {
@@ -49,11 +49,10 @@ impl GreyhavenProfile {
     }
 
     /// Derive the displayed selection from settings instead of persisting a second state.
-    /// Manual changes to the theme's fields naturally become Custom.
+    /// Manual changes to the profile's own fields become Custom; switching Light/Dark/System
+    /// or the preferred dark shade does not change the selected material profile.
     pub(crate) fn current(settings: &Settings, native_glass: bool) -> Option<Self> {
-        if settings.theme != ThemeMode::Dark
-            || settings.dark_shade != DarkShade::Black
-            || settings.accent != SEA_GLASS
+        if settings.accent != SEA_GLASS
             || settings.tint != NAVY
             || settings.background_image.is_some()
         {
@@ -68,6 +67,7 @@ impl GreyhavenProfile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::{DarkShade, ThemeMode};
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -89,8 +89,6 @@ mod tests {
             let mut actual = original.clone();
             profile.apply(&mut actual, true);
             let mut expected = original.clone();
-            expected.theme = ThemeMode::Dark;
-            expected.dark_shade = DarkShade::Black;
             expected.accent = Accent::Color(0x5de2dd);
             expected.tint = Tint::Color(0x315b82);
             expected.material = profile.material();
@@ -99,6 +97,42 @@ mod tests {
             assert_eq!(GreyhavenProfile::current(&actual, true), Some(profile));
             actual.tint = Tint::None;
             assert_eq!(GreyhavenProfile::current(&actual, true), None);
+        }
+    }
+
+    #[test]
+    fn every_profile_preserves_each_theme_mode_and_dark_shade() {
+        for mode in [ThemeMode::Light, ThemeMode::Dark, ThemeMode::System] {
+            for shade in [DarkShade::Black, DarkShade::Gray, DarkShade::Pure] {
+                for profile in GreyhavenProfile::ALL {
+                    for native_glass in [true, false] {
+                        let mut settings = Settings {
+                            theme: mode,
+                            dark_shade: shade,
+                            ..Settings::default()
+                        };
+                        profile.apply(&mut settings, native_glass);
+                        assert_eq!(settings.theme, mode);
+                        assert_eq!(settings.dark_shade, shade);
+                        let expected = if native_glass {
+                            profile
+                        } else {
+                            GreyhavenProfile::Solid
+                        };
+                        assert_eq!(
+                            GreyhavenProfile::current(&settings, native_glass),
+                            Some(expected)
+                        );
+                        for switched in [ThemeMode::Light, ThemeMode::Dark, ThemeMode::System] {
+                            settings.theme = switched;
+                            assert_eq!(
+                                GreyhavenProfile::current(&settings, native_glass),
+                                Some(expected)
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -126,7 +160,11 @@ mod tests {
             (GreyhavenProfile::MicaAlt, "mica-alt"),
             (GreyhavenProfile::Acrylic, "acrylic"),
         ] {
-            let mut settings = Settings::default();
+            let mut settings = Settings {
+                theme: ThemeMode::System,
+                dark_shade: DarkShade::Gray,
+                ..Settings::default()
+            };
             profile.apply(&mut settings, true);
             let mut value = serde_json::to_value(&settings).unwrap();
             super::super::downgrade_material(&mut value);
@@ -142,6 +180,8 @@ mod tests {
             let bytes = serde_json::to_vec(&value).unwrap();
             let read = super::super::parse_settings(&bytes, Path::new("settings.json")).unwrap();
             assert_eq!(GreyhavenProfile::current(&read, true), Some(profile));
+            assert_eq!(read.theme, ThemeMode::System);
+            assert_eq!(read.dark_shade, DarkShade::Gray);
         }
     }
 }
