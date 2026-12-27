@@ -47,6 +47,8 @@ mod recycle;
 mod recycle_bin;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod transfer_bench;
 mod undo;
 
 pub use clipboard::{

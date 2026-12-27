@@ -1,0 +1,188 @@
+# Review-only transfer calibration, not package/release/production deployment.
+name: Athena Windows transfer harness smoke
+
+on:
+  push:
+    branches:
+      - athena/transfer-benchmark-ci
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: athena-transfer-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld
+  CARGO_BUILD_JOBS: 2
+  ARKE_CHANNEL: dev
+  ARKE_RELEASES_REPO: ""
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  calibrate:
+    if: github.repository == 'Priest0802/Arke-Priest' && github.ref == 'refs/heads/athena/transfer-benchmark-ci'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out only the reviewed branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Verify exact candidate base and reconstruct identical upstream harness
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = '2de1f609ef5d36c3f3476fec4f1af8c7a0a2aa29'
+          $upstream = 'cbfdc017cd677908ac17f17ef2affb103f664a15'
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -ne $env:GITHUB_SHA) { throw "Checkout mismatch" }
+          if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64') { throw "Expected hosted Windows x64" }
+          $parents = @(git cat-file -p HEAD | Where-Object { $_ -match '^parent ' })
+          if ($parents.Count -ne 1 -or $parents[0] -ne "parent $base") { throw "Expected sole reviewed candidate parent" }
+          git fetch --depth=1 --no-tags origin $base $upstream
+          if ($LASTEXITCODE -ne 0) { throw "Exact source commits unavailable" }
+
+          $paths = @(
+            'crates/platform/src/windows/fileops.rs',
+            'crates/platform/src/windows/fileops/transfer_bench.rs',
+            'docs/fork-transfer-benchmark.md',
+            'tools/test_transfer_benchmark.py',
+            'tools/transfer_benchmark.py'
+          )
+          $expected = @($paths + '.github/workflows/athena-transfer-smoke.yml' | Sort-Object)
+          $actual = @(git diff --name-only $base HEAD | Sort-Object)
+          if ($LASTEXITCODE -ne 0 -or (Compare-Object $expected $actual)) { throw "Unexpected branch changes" }
+          git diff --check $base HEAD
+          if ($LASTEXITCODE -ne 0) { throw "Source diff whitespace check failed" }
+
+          $evidence = Join-Path $env:GITHUB_WORKSPACE 'transfer-evidence'
+          New-Item -ItemType Directory -Path $evidence | Out-Null
+          $scratch = Join-Path $env:RUNNER_TEMP ("arke-ci-transfer-" + $env:GITHUB_RUN_ID + "-" + $env:GITHUB_RUN_ATTEMPT)
+          New-Item -ItemType Directory -Path $scratch | Out-Null
+          $baseline = Join-Path $scratch 'baseline'
+          $patch = Join-Path $evidence 'reviewed-harness.patch'
+          git diff --no-ext-diff "--output=$patch" $base HEAD -- @paths
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $patch -PathType Leaf)) { throw "Harness patch generation failed" }
+          git worktree add --detach $baseline $upstream
+          if ($LASTEXITCODE -ne 0) { throw "Exact upstream worktree failed" }
+          git -C $baseline apply --check $patch
+          if ($LASTEXITCODE -ne 0) { throw "Upstream harness patch check failed" }
+          git -C $baseline apply $patch
+          if ($LASTEXITCODE -ne 0) { throw "Upstream harness patch application failed" }
+          if ((git -C $baseline rev-parse HEAD).Trim() -ne $upstream) { throw "Upstream hash mismatch" }
+          git -C $baseline diff --check
+          if ($LASTEXITCODE -ne 0) { throw "Upstream harness diff check failed" }
+          @(
+            "Arke candidate parent: $base",
+            "Arke candidate harness commit: $head",
+            "Upstream baseline: $upstream",
+            "Harness SHA256: $((Get-FileHash -LiteralPath $patch -Algorithm SHA256).Hash)",
+            "Runner: $env:RUNNER_OS $env:RUNNER_ARCH",
+            "Runner image: $env:ImageOS $env:ImageVersion",
+            "Windows: $([Environment]::OSVersion.Version)",
+            "Logical CPU count: $([Environment]::ProcessorCount)",
+            "Release profile; Windows x64 MSVC; two isolated targets",
+            "One as-generated trial per workload; three modes; no cancel",
+            "No release, installation, elevation, or binary artifact"
+          ) | Set-Content (Join-Path $evidence 'provenance.txt')
+          "BENCH_SCRATCH=$scratch" | Add-Content $env:GITHUB_ENV
+          "BENCH_BASELINE=$baseline" | Add-Content $env:GITHUB_ENV
+          "BENCH_EVIDENCE=$evidence" | Add-Content $env:GITHUB_ENV
+
+      - name: Verify token state without changing it
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python --version
+          if ($LASTEXITCODE -ne 0) { throw "Python unavailable" }
+          $admin = python -c "import sys;sys.path.insert(0,'tools');import transfer_benchmark as b;print('elevated' if b.windows_admin_token() else 'non-elevated')"
+          if ($LASTEXITCODE -ne 0 -or $admin -notin @('elevated','non-elevated')) { $admin = 'unknown' }
+          "Initial default token: $admin" | Tee-Object -FilePath (Join-Path $env:BENCH_EVIDENCE 'token.txt')
+          "BENCH_TOKEN=$admin" | Add-Content $env:GITHUB_ENV
+          python -m unittest discover -s tools -p test_transfer_benchmark.py -v 2>&1 | Tee-Object -FilePath (Join-Path $env:BENCH_EVIDENCE 'portable-tests.log')
+          if ($LASTEXITCODE -ne 0) { throw "Harness portable tests failed" }
+
+      - name: Install and verify pinned official Rust (no privileges changed)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          rustup toolchain install 1.100.0 --profile minimal --target x86_64-pc-windows-msvc 2>&1 | Tee-Object -FilePath (Join-Path $env:BENCH_EVIDENCE 'toolchain.log')
+          if ($LASTEXITCODE -ne 0) { throw "Rust toolchain installation failed" }
+          $rust = rustc +1.100.0 --version --verbose
+          if ($LASTEXITCODE -ne 0 -or $rust[0] -notmatch '^rustc 1\.100\.0 ' -or ($rust -join "`n") -notmatch '(?m)^host: x86_64-pc-windows-msvc$') { throw "Rust version/host mismatch" }
+          $cargo = cargo +1.100.0 --version
+          if ($LASTEXITCODE -ne 0 -or $cargo -notmatch '^cargo 1\.100\.0 ') { throw "Cargo version mismatch" }
+          $rust + $cargo | Add-Content (Join-Path $env:BENCH_EVIDENCE 'provenance.txt')
+
+      - name: Compile both exact locked native harnesses and verify ignored test discovery
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $test = 'windows::fileops::transfer_bench::measure_disposable_transfer'
+          foreach ($variant in @('candidate','baseline')) {
+            $source = if ($variant -eq 'candidate') { $env:GITHUB_WORKSPACE } else { $env:BENCH_BASELINE }
+            Push-Location -LiteralPath $source
+            try {
+              if (!(Select-String -LiteralPath rust-toolchain.toml -Pattern 'channel\s*=\s*"1\.100\.0"' -Quiet)) { throw "Unexpected pinned Rust" }
+              $lockHash = (Get-FileHash -LiteralPath Cargo.lock -Algorithm SHA256).Hash
+              "$variant Cargo.lock SHA256: $lockHash" | Add-Content (Join-Path $env:BENCH_EVIDENCE 'provenance.txt')
+              $env:CARGO_TARGET_DIR = Join-Path $env:BENCH_SCRATCH "$variant-target"
+              $metadata = cargo +1.100.0 metadata --locked --no-deps --format-version 1
+              if ($LASTEXITCODE -ne 0) { throw "$variant locked metadata failed" }
+              $meta = $metadata | ConvertFrom-Json -Depth 30
+              if (@($meta.packages | Where-Object name -eq 'arke-platform').Count -ne 1) { throw "$variant platform package missing" }
+              "$variant locked metadata: platform package verified" | Add-Content (Join-Path $env:BENCH_EVIDENCE 'provenance.txt')
+              $messages = Join-Path $env:BENCH_EVIDENCE "$variant-build.jsonl"
+              $buildLog = Join-Path $env:BENCH_EVIDENCE "$variant-build.log"
+              cargo +1.100.0 test --locked --release --target x86_64-pc-windows-msvc -p arke-platform --lib --no-run --message-format=json-render-diagnostics 1> $messages 2> $buildLog
+              if ($LASTEXITCODE -ne 0) { Get-Content $buildLog -Tail 100; throw "$variant native harness compile failed" }
+              if ((Get-FileHash -LiteralPath Cargo.lock -Algorithm SHA256).Hash -ne $lockHash) { throw "$variant lock changed" }
+              $artifacts = @(Get-Content -LiteralPath $messages |
+                Where-Object { $_ -match '"reason":"compiler-artifact"' } |
+                ForEach-Object { $_ | ConvertFrom-Json -Depth 30 } |
+                Where-Object { $_.target.name -eq 'arke_platform' -and $_.profile.test -eq $true -and $_.executable })
+              if ($artifacts.Count -ne 1) { throw "$variant expected exactly one native test executable" }
+              $exe = (Resolve-Path -LiteralPath $artifacts[0].executable).Path
+              if (!$exe.StartsWith($env:CARGO_TARGET_DIR + '\', [StringComparison]::OrdinalIgnoreCase) -or !(Test-Path -LiteralPath $exe -PathType Leaf)) { throw "$variant executable outside unique target" }
+              $listing = & $exe --list --ignored --exact $test
+              if ($LASTEXITCODE -ne 0 -or !($listing -contains "${test}: test")) { throw "$variant ignored test discovery failed" }
+              $listing | Set-Content (Join-Path $env:BENCH_EVIDENCE "$variant-discovery.txt")
+              "$variant test executable SHA256: $((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash)" | Add-Content (Join-Path $env:BENCH_EVIDENCE 'provenance.txt')
+              "$($variant.ToUpperInvariant())_BENCH_EXE=$exe" | Add-Content $env:GITHUB_ENV
+            } finally {
+              Pop-Location
+            }
+          }
+
+      - name: Timings only if the default token is confirmed non-elevated
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:BENCH_TOKEN -ne 'non-elevated') {
+            "SKIPPED timing: default token was $env:BENCH_TOKEN. Compilation and discovery only." | Tee-Object -FilePath (Join-Path $env:BENCH_EVIDENCE 'smoke-result.txt')
+            exit 0
+          }
+          $env:ARKE_BENCH_DISPOSABLE_VM = 'YES'
+          try {
+            python tools/transfer_benchmark.py run --candidate-exe "$env:CANDIDATE_BENCH_EXE" --baseline-exe "$env:BASELINE_BENCH_EXE" --candidate-commit 2de1f609ef5d36c3f3476fec4f1af8c7a0a2aa29 --baseline-commit cbfdc017cd677908ac17f17ef2affb103f664a15 --workload all --cache as-generated --repeats 1 --cancel-trials 0 --deadline-min 15 --print-report 2>&1 | Tee-Object -FilePath (Join-Path $env:BENCH_EVIDENCE 'smoke-result.txt')
+            if ($LASTEXITCODE -ne 0) { throw "Smoke did not complete; disposable runner fixture only" }
+          } finally {
+            Remove-Item Env:ARKE_BENCH_DISPOSABLE_VM -ErrorAction SilentlyContinue
+          }
+
+      - name: Retain only reviewed source and diagnostic text (never binaries or fixtures)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: athena-transfer-smoke-source-evidence
+          path: |
+            transfer-evidence/*.txt
+            transfer-evidence/*.log
+            transfer-evidence/*.jsonl
+            transfer-evidence/reviewed-harness.patch
+          if-no-files-found: warn
+          retention-days: 7
