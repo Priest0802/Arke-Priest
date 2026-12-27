@@ -184,3 +184,52 @@ The separate `athena/recovery-private-hive-ci` review branch adds a narrowly sco
 that calls Python from cmd.exe (avoiding the GitHub Actions PowerShell wrapper). It does not
 build, launch or install Arke, weaken execution policy, request elevation, publish artifacts,
 or mutate any production registry. The branch and workflow must remain unpublished until reviewed.
+
+### Non-elevated token gate (read-only capability probe, local review only)
+
+The native hosted test verified refusal when the runner had an elevated token. A future
+User-scope roundtrip should use an existing genuinely non-elevated session, not a synthetic
+administrator token with only its admin SID disabled. The optional local-review script
+`probe_limited_token.py` does not launch any process, alter a token, access registry keys or
+retrieve credentials. It queries the current token, and only if that token is actually Full,
+elevated and admin-enabled, queries its OS-issued UAC linked counterpart. It checks that the
+linked token is Limited, primary, non-elevated, medium integrity, admin not enabled and the same
+user SID. It prints only token properties and whether a safe launch can be considered, not SIDs
+or handles. If no genuine standard or limited token is available, use a separate disposable VM
+with an already provisioned standard user; do not create accounts or change UAC/policy to make
+the CI test pass.
+
+A separately reviewed future launcher could use Windows `CreateProcessAsUserW` with the verified
+limited token for the fixed private-hive test, with no credential/privilege/ACL changes. It
+must fail closed on API permission refusal, fixed-path access failure, or missing standard token;
+no arbitrary child command, no interactive desktop, no fallback to an elevated process. Verify
+child identity, token properties and no elevation before the test starts; do not claim interactive
+Explorer behavior from a process-private app hive. See Microsoft documentation for UAC split
+tokens, `TOKEN_ELEVATION_TYPE`, `TOKEN_LINKED_TOKEN`, and `CreateProcessAsUserW`.
+
+Microsoft's merged-HKCR rules can omit duplicate machine class subkeys when per-user class
+subkeys of the same name exist. Retained empty per-user keys can therefore obscure machine
+registrations; matching touched values alone does not certify native behavior or exact original
+registry shape. Retain exit 3 and block uninstall/reintegration when key shape differs. A future
+interactive VM must validate typical initially missing HKCU keys, native shell/COM fallback,
+and an independently reviewed safe completion path before opt-in integration is released.
+
+### Key deletion research (no implementation)
+
+The documented `RegDeleteKeyW` / `RegDeleteKeyExW` and transacted
+`RegDeleteKeyTransactedW` operations delete a key and its values; none exposes a
+"delete only if empty and still the key we created" conditional operation. Microsoft
+also documents that applications cannot lock a key across a write to synchronize
+access. KTM/transactional registry APIs may merit separate investigation, but these
+references alone do not establish that an emptiness read plus deletion in a transaction
+is safe against all concurrent **nontransacted** writers or key replacement. Do not
+interpret a transaction name as that guarantee, and never fall back to nontransacted
+delete if a test fails. An originally missing key may have been created by another
+writer, so capture alone also does not prove Arke created it. A future design would
+need contemporaneous creation-disposition/provenance tracking and a documented or
+proven conflict-safe compare-and-delete against foreign values, child keys, and key
+replacement; concurrency tests on private hives would be necessary before an isolated
+VM. Until such a primitive and completion path are validated, do not delete any keys.
+Snapshot retention, exit 3, and blocked uninstall remain intentional. An exact-shape
+promise is not available for a takeover that introduces keys, even when managed values
+are restored exactly. First portable pilot must not take over the shell.

@@ -26,3 +26,6 @@ jobs:
         run: |
           python --version
           python tools/explorer-recovery/test_native_recovery.py -v
+      - name: Read-only limited-token capability probe
+        shell: cmd
+        run: python tools/explorer-recovery/probe_limited_token.py
