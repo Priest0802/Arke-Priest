@@ -1,0 +1,116 @@
+# Modified-source verification only. This is not a release, signing or publishing workflow.
+# Based on upstream Arke 0.15.1 (cbfdc017); upstream NOTICE/LICENSE remain unchanged.
+name: Athena Windows x64 source verification
+
+on:
+  push:
+    branches:
+      - athena/windows-ci
+
+permissions:
+  contents: read
+
+concurrency:
+  group: athena-windows-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld
+  ARKE_CHANNEL: dev
+  ARKE_RELEASES_REPO: ""
+
+jobs:
+  verify:
+    if: github.repository == 'Priest0802/Arke-Priest' && github.ref == 'refs/heads/athena/windows-ci'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out reviewed commit without persisting credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Record provenance and verify locked source/toolchain inputs
+        run: |
+          New-Item -ItemType Directory -Force ci-evidence | Out-Null
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -ne $env:GITHUB_SHA) { throw "Checkout SHA mismatch" }
+          if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64') { throw "Expected hosted Windows x64 runner" }
+          if (!(Test-Path Cargo.lock -PathType Leaf)) { throw "Cargo.lock missing" }
+          if (!(Select-String -Path rust-toolchain.toml -Pattern 'channel\s*=\s*"1\.100\.0"' -Quiet)) { throw "Unexpected pinned Rust version" }
+          @(
+            "Source commit: $head"
+            "Source tree: $(git rev-parse 'HEAD^{tree}')"
+            "Upstream baseline: cbfdc017cd677908ac17f17ef2affb103f664a15"
+            "Repository: $env:GITHUB_REPOSITORY"
+            "Ref: $env:GITHUB_REF"
+            "Run ID: $env:GITHUB_RUN_ID"
+            "Run attempt: $env:GITHUB_RUN_ATTEMPT"
+            "Runner: $env:RUNNER_OS $env:RUNNER_ARCH"
+            "Target: x86_64-pc-windows-msvc"
+            "Profile: dev, line-tables-only"
+            "ARKE_CHANNEL: dev; update repository disabled"
+            "Cargo.lock SHA256: $((Get-FileHash Cargo.lock -Algorithm SHA256).Hash)"
+          ) | Set-Content ci-evidence/provenance.txt
+
+      - name: Install and verify pinned official Rust toolchain
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          rustup toolchain install 1.100.0 --profile minimal --target x86_64-pc-windows-msvc 2>&1 | Tee-Object ci-evidence/toolchain.log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) { throw "Rust toolchain install failed ($code)" }
+          $rust = rustc +1.100.0 --version --verbose
+          if ($LASTEXITCODE -ne 0 -or $rust[0] -notmatch '^rustc 1\.100\.0 ') { throw "Rust version mismatch" }
+          $cargo = cargo +1.100.0 --version
+          if ($LASTEXITCODE -ne 0 -or $cargo -notmatch '^cargo 1\.100\.0 ') { throw "Cargo version mismatch" }
+          $rust | Add-Content ci-evidence/provenance.txt
+          $cargo | Add-Content ci-evidence/provenance.txt
+
+      - name: Compile app and background indexer (not a release)
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          cargo +1.100.0 build --locked --target x86_64-pc-windows-msvc --package arke-app --package arke-indexd --bins 2>&1 | Tee-Object ci-evidence/build.log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) { throw "Windows app/indexer build failed ($code)" }
+          $bins = @(
+            'target/x86_64-pc-windows-msvc/debug/arke.exe',
+            'target/x86_64-pc-windows-msvc/debug/arke-indexd.exe'
+          )
+          foreach ($bin in $bins) {
+            if (!(Test-Path $bin -PathType Leaf)) { throw "Expected build output missing: $bin" }
+            $hash = Get-FileHash $bin -Algorithm SHA256
+            "$($hash.Hash)  $bin" | Add-Content ci-evidence/binary-sha256.txt
+          }
+
+      - name: Run ordinary workspace test suites (locked dependencies)
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          cargo +1.100.0 test --locked --workspace --target x86_64-pc-windows-msvc --no-fail-fast 2>&1 | Tee-Object ci-evidence/test.log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) { throw "Workspace tests failed ($code)" }
+
+      - name: Verify dependency lockfile unchanged
+        if: always()
+        run: |
+          git diff --exit-code -- Cargo.lock
+          if ($LASTEXITCODE -ne 0) { throw "Cargo.lock changed unexpectedly" }
+          "Final Cargo.lock SHA256: $((Get-FileHash Cargo.lock -Algorithm SHA256).Hash)" | Add-Content ci-evidence/provenance.txt
+
+      - name: Preserve logs and checksums only, no program binaries
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: athena-windows-ci-evidence-${{ github.run_attempt }}
+          path: |
+            ci-evidence/provenance.txt
+            ci-evidence/toolchain.log
+            ci-evidence/build.log
+            ci-evidence/binary-sha256.txt
+            ci-evidence/test.log
+          if-no-files-found: error
+          retention-days: 7
