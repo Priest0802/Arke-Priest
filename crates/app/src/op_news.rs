@@ -56,6 +56,14 @@ impl OpNews {
         }
     }
 
+    /// A transfer has not reported progress for a while. Read the neutral status once per
+    /// episode via the existing announcement line; never announce on every progress tick.
+    pub(crate) fn report_no_progress(&mut self, job: &Job, now: Instant) {
+        let step = job.fraction().map_or(0, Job::percent) / STEP;
+        self.told.insert(job.id, (step, now));
+        self.say(job, &job.spoken_progress(), now);
+    }
+
     /// The end of job `id` is read out in any case.
     pub(crate) fn expect(&mut self, id: u64) {
         self.expected.insert(id);
