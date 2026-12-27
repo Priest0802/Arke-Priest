@@ -11,10 +11,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use arke_core::folder_handler::{self, BackupStore, FileBackup, Registry, VerbMode};
+use arke_core::folder_handler::{self, BackupStore, MemoryBackup, Registry, VerbMode};
 use gpui::{App, Entity};
+#[cfg(test)]
+use arke_core::folder_handler::FileBackup;
 
-use super::machine_class;
+use super::{explorer_recovery::Recovery, machine_class};
 use crate::settings::SettingsStore;
 
 /// Whether the shell reaches Arke's folder-open COM class (`folder_com::works`).
@@ -32,6 +34,7 @@ pub(crate) struct Handler {
     /// Where the machine-wide class's jobs go when the setting changes (#451, #629); only the
     /// resident Arke has them.
     machine_jobs: Option<flume::Sender<machine_class::Job>>,
+    recovery: Option<Recovery>,
 }
 
 impl Handler {
@@ -44,12 +47,14 @@ impl Handler {
             return None;
         }
         let exe = crate::paths::own_exe().ok()?;
-        let dir = settings_dir()?;
-        Some(Self::new(
+        let recovery = Recovery::new()?;
+        let mut handler = Self::new(
             Arc::new(super::registry::UserRegistry),
-            Arc::new(FileBackup(dir.join(folder_handler::BACKUP_FILE))),
+            Arc::new(MemoryBackup::default()),
             exe,
-        ))
+        );
+        handler.recovery = Some(recovery);
+        Some(handler)
     }
 
     pub(crate) fn new(
@@ -63,6 +68,7 @@ impl Handler {
             exe,
             com_check: None,
             machine_jobs: None,
+            recovery: None,
         }
     }
 
@@ -74,6 +80,7 @@ impl Handler {
 
     /// Sends the machine-wide class's jobs to `jobs` as the setting changes
     /// (`machine_class::job_after`).
+    #[cfg(test)]
     pub(crate) fn with_machine_jobs(mut self, jobs: flume::Sender<machine_class::Job>) -> Self {
         self.machine_jobs = Some(jobs);
         self
@@ -177,6 +184,23 @@ impl Handler {
         }
     }
 
+    /// First-pilot real registry path. Startup never creates a baseline, and the
+    /// native Win+E handler stays untouched. A failed prepare performs no registry writes.
+    fn sync_pilot(&self, wanted: bool, explicit: bool) {
+        let Some(recovery) = &self.recovery else { return; };
+        if wanted {
+            if let Err(err) = recovery.prepare(&self.exe, explicit) {
+                log::warn!("folder integration blocked: {err}");
+                return;
+            }
+            if let Err(err) = self.register(false) {
+                log::warn!("folder integration incomplete; original recovery snapshot retained: {err}");
+            }
+        } else if explicit && recovery.has_snapshot() {
+            self.restore();
+        }
+    }
+
     /// Arke quits for good ([`give_back_on_quit`]): when folders open in this exe, File Explorer
     /// opens them again, by the same restore as turning the setting off; the setting stays on, so
     /// the next start registers again. Another copy's registration stays.
@@ -190,6 +214,18 @@ impl Handler {
 
     /// Puts the registry back and removes the backup.
     pub(crate) fn restore(&self) -> bool {
+        if let Some(recovery) = &self.recovery {
+            if !recovery.has_snapshot() {
+                return !folder_handler::handled_by(&*self.registry, &self.exe);
+            }
+            return match recovery.restore(&self.exe) {
+                Ok(()) => true,
+                Err(err) => {
+                    log::warn!("independent Explorer recovery incomplete: {err}");
+                    false
+                }
+            };
+        }
         match folder_handler::restore(&*self.registry, &*self.backup) {
             Ok(done) => {
                 log::info!(
@@ -217,13 +253,6 @@ impl Handler {
 /// change once per-machine installs have been tried on a real machine.
 const fn verbs_without_com() -> VerbMode {
     VerbMode::Command
-}
-
-/// `%APPDATA%\Arke`.
-fn settings_dir() -> Option<PathBuf> {
-    crate::settings::default_path()?
-        .parent()
-        .map(Path::to_path_buf)
 }
 
 /// Whether this process may change how the shell opens folders (the registration, the Win+E
@@ -334,22 +363,28 @@ fn run(mut handler: Handler, rx: &flume::Receiver<Wish>) {
         // anew and every value checked, for the new path. No setting waiting: the one in force.
         let setting = setting.or_else(|| last.filter(|_| was_moved));
         if let Some(wanted) = setting {
-            if (last.is_none() || was_moved) && wanted.0 {
-                handler.repair_com_server();
+            if handler.recovery.is_some() {
+                let explicit = last.is_some_and(|old| old.0 != wanted.0);
+                handler.sync_pilot(wanted.0, explicit);
+                last = Some(wanted);
+            } else {
+                if (last.is_none() || was_moved) && wanted.0 {
+                    handler.repair_com_server();
+                }
+                handler.sync(wanted.0, wanted.1);
+                // The per-user registration first; then, on a thread of its own as it may wait for
+                // an approval prompt, the machine-wide class. After a move it is only looked at:
+                // writing it anew needs administrator approval, which a move doesn't ask for, and
+                // Settings offers "Fix" when it misses this exe.
+                let job = machine_class::job_after(last.map(|(on, _)| on), wanted.0)
+                    .or_else(|| (was_moved && wanted.0).then_some(machine_class::Job::Check));
+                if let Some(job) = job
+                    && let Some(jobs) = &handler.machine_jobs
+                {
+                    let _ = jobs.send(job);
+                }
+                last = Some(wanted);
             }
-            handler.sync(wanted.0, wanted.1);
-            // The per-user registration first; then, on a thread of its own as it may wait for
-            // an approval prompt, the machine-wide class. After a move it is only looked at:
-            // writing it anew needs administrator approval, which a move doesn't ask for, and
-            // Settings offers "Fix" when it misses this exe.
-            let job = machine_class::job_after(last.map(|(on, _)| on), wanted.0)
-                .or_else(|| (was_moved && wanted.0).then_some(machine_class::Job::Check));
-            if let Some(job) = job
-                && let Some(jobs) = &handler.machine_jobs
-            {
-                let _ = jobs.send(job);
-            }
-            last = Some(wanted);
         }
         if let Some(done) = give_back {
             handler.give_back();
@@ -365,24 +400,7 @@ fn run(mut handler: Handler, rx: &flume::Receiver<Wish>) {
 pub(crate) fn follow_registration(store: &Entity<SettingsStore>, resident: bool, cx: &mut App) {
     if crate::paths::is_portable() {
         log::info!("portable: no folder handler registration");
-        // What another run of Arke registered may name an exe that is gone, or this one from
-        // before it became portable: nothing else would ever undo it, and a portable copy can't
-        // even turn the setting off. Off the UI thread: a few registry reads, and the restore
-        // when there is something.
-        if allowed_here(|name| std::env::var_os(name).is_some())
-            && let (Ok(exe), Some(roaming)) =
-                (crate::paths::own_exe(), crate::paths::roaming_root())
-        {
-            crate::platform::spawn_thread("folder-handler-leftover", move || {
-                let exists = |path: &Path| path.exists();
-                clean_leftover(
-                    Arc::new(super::registry::UserRegistry),
-                    &roaming.join(crate::paths::APP_DIR),
-                    exe,
-                    &exists,
-                );
-            });
-        }
+        // A portable copy never mutates the registry automatically in the first pilot.
         return;
     }
     let Some(handler) = Handler::real() else {
@@ -398,8 +416,9 @@ pub(crate) fn follow_registration(store: &Entity<SettingsStore>, resident: bool,
     let jobs = machine_class::start(machine, cx);
     let exe = handler.exe.clone();
     let handler = handler
-        .with_com_check(Arc::new(super::folder_com::works))
-        .with_machine_jobs(jobs);
+        .with_com_check(Arc::new(super::folder_com::works));
+    // Keep the worker/UI in a read-only/unavailable state during the first pilot.
+    drop(jobs);
     let wishes = follow_setting(store, handler, cx);
     // The resident Arke runs on for days: when its exe is renamed or moved meanwhile, the
     // registration follows it, and a copy that wasn't installed gives folders back when it quits.
@@ -475,14 +494,12 @@ pub(crate) fn restore_cli() -> bool {
     if !allowed_here(|name| std::env::var_os(name).is_some()) {
         return false;
     }
-    let (Ok(exe), Some(roaming)) = (crate::paths::own_exe(), crate::paths::roaming_root()) else {
+    let Ok(exe) = crate::paths::own_exe() else {
         return false;
     };
-    restore_from(
-        Arc::new(super::registry::UserRegistry),
-        &roaming.join(crate::paths::APP_DIR),
-        exe,
-    )
+    Recovery::new().is_some_and(|recovery| recovery.restore(&exe).is_ok())
+        && crate::settings::default_path()
+            .is_none_or(|path| crate::settings::turn_off_takeover(&path))
 }
 
 /// A portable copy at `exe` starts ([`follow_registration`]): when the per-user registration names
@@ -491,6 +508,7 @@ pub(crate) fn restore_cli() -> bool {
 /// registered (`dir`, `%APPDATA%\Arke`, where a copy that isn't portable keeps them), which turns
 /// that setting off, and with only Arke's own values removed, never another program's. Nothing is
 /// registered. Returns whether it restored.
+#[cfg(test)]
 fn clean_leftover(
     registry: Arc<dyn Registry>,
     dir: &Path,
@@ -512,6 +530,7 @@ fn clean_leftover(
 
 /// Undoes the registration by the backup in the settings folder `dir`, and turns the setting
 /// there off.
+#[cfg(test)]
 fn restore_from(registry: Arc<dyn Registry>, dir: &Path, exe: PathBuf) -> bool {
     let backup = Arc::new(FileBackup(dir.join(folder_handler::BACKUP_FILE)));
     let restored = Handler::new(registry, backup, exe).restore();
@@ -535,7 +554,7 @@ pub(crate) fn restore_folder_handler() -> Result<(), RestoreError> {
     };
     // What Arke registered machine-wide for this exe goes too (#451, #629): one approval prompt
     // when there is something; declined, it stays, harmless on its own.
-    machine_class::remove_for_uninstall(&handler.exe);
+    // Machine COM changes are disabled during the first pilot.
     if handler.restore() {
         Ok(())
     } else {

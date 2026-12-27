@@ -199,11 +199,17 @@ pub(super) fn takeover(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> AnyElem
     // from a copy that wasn't portable may say on): shown off, so the dimmed switch never looks
     // on with no way to turn it off.
     let portable = crate::paths::is_portable();
+    #[cfg(all(windows, not(test)))]
+    if crate::platform::windows::explorer_recovery::guard_present() {
+        return sub_row("Explorer integration paused after recovery; retain the original recovery snapshot.".into(), div().into_any_element());
+    }
     let active = p.s.folders_open_in_arke() && !portable;
     let row = card(
         Icon::Folder,
         t!("settings.takeover"),
-        Some(if p.s.keep_running {
+        Some(if cfg!(all(windows, not(test))) {
+            "Pilot: per-user folder verbs only. Turning this off requests independent Explorer recovery; see recovery logs if blocked.".into()
+        } else if p.s.keep_running {
             t!("settings.takeover_desc")
         } else {
             t!("settings.also_keeps_running")
@@ -242,6 +248,9 @@ fn icon_line(row: AnyElement, shown: bool) -> AnyElement {
 
 /// `row` with the line about programs running as administrator under it, while it applies.
 fn admin_line(row: AnyElement, on: bool, cx: &App) -> AnyElement {
+    if cfg!(all(windows, not(test))) {
+        return row;
+    }
     let status = crate::platform::takeover::admin_programs_status(cx);
     if !status.shows_line(on) {
         return row;
@@ -266,6 +275,9 @@ fn admin_line(row: AnyElement, on: bool, cx: &App) -> AnyElement {
 
 /// Win+E too: a line of "Open folders in Arke", which it turns on.
 pub(super) fn win_e(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
+    if cfg!(all(windows, not(test))) {
+        return sub_row("Win+E stays with Windows File Explorer in this pilot.".into(), div().into_any_element());
+    }
     unless_portable(sub_row_with(
         t!("settings.win_e"),
         Some(if p.s.keep_running {

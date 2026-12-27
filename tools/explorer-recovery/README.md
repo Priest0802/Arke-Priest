@@ -5,8 +5,11 @@ Windows registry API directly; neither Arke's UI, COM server, updater nor Explor
 must launch. It never replaces or runs explorer.exe, changes the shell executable, invokes UAC,
 kills processes, restarts Windows, or runs a recursive registry deletion.
 
-**This is not yet the complete integration feature.** The Arke application/installer must wire
-the capture and reapply-block contract below before enabling integration. Native Windows use,
+**First-pilot wiring candidate.** The application stages the embedded recovery helper in
+`%APPDATA%\ArkeExplorerRecovery`, captures on a fresh explicit opt-in, and verifies the immutable
+baseline before registration. Win+E hooks/window interception/HKLM COM are intentionally off.
+Normal off and uninstall use the independent helper; the installer bundles a copy and refuses
+legacy no-snapshot deletion. Native Windows use,
 Windows PowerShell 5.1 compatibility and UI/hotkey behavior require disposable Windows VM
 validation before a release. Synthetic fixture testing was done on PowerShell 7.7.1 on Linux.
 
@@ -38,8 +41,9 @@ validation before a release. Synthetic fixture testing was done on PowerShell 7.
    upstream `folder-handler-backup.json` captures prior bytes but may update them after foreign
    drift and discard it on restore. The independently captured baseline is not a replacement for
    live integration settings until the complete integration path honors it.
-7. Exit Arke and disable its autostart through normal controls before restoring. The utility refuses
-   to restore while a matching Arke process runs. This is necessary because the resident keyboard
+7. Exit Arke and disable its autostart through normal controls before standalone restoring. The utility refuses
+   to restore while a matching Arke process runs (the in-app synchronized path checks the exact
+   caller PID and executable and refuses other running Arke copies). This is necessary because the resident keyboard
    hook intercepts Win+E without registry writes; it goes away when Arke exits. A startup marker
    is additionally required to prevent an updater/new process from immediately reapplying.
 
@@ -59,6 +63,11 @@ powershell.exe -NoProfile -File Restore-Explorer.ps1 -Action Plan -Scope User -S
 # After confirming Arke is stopped and can't auto-start:
 powershell.exe -NoProfile -File Restore-Explorer.ps1 -Action Restore -Scope User -SnapshotPath "C:\path\to\recovery\explorer-user.json"
 ```
+
+The first pilot captures the stable baseline as `%APPDATA%\ArkeExplorerRecovery\explorer-user.json`
+and leaves its recovery-block sibling in place after restoration. To start a fresh integration
+session, review/archive that snapshot plus the marker and verify original Explorer operation first;
+this candidate deliberately does not offer automatic reactivation.
 
 Machine-scope recovery uses `-Scope Machine` and the corresponding separately captured snapshot.
 It is not automatic, and the tool does not request elevation. When machine-scope writes lack

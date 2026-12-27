@@ -5,7 +5,7 @@
 //! Removing Arke from this PC: Settings > About > "Remove Arke from this PC", or
 //! `arke --uninstall [--keep-settings] [--quiet] [--dry-run]` for package managers and scripts.
 //!
-//! Steps, each reported; a failed step doesn't stop the rest:
+//! Steps, each reported; quit or Explorer recovery failure stops before removal:
 //! 1. Quit the resident process (it holds the log and index files open).
 //! 2. Remove the search service, if installed (administrator approval, `--indexd uninstall`).
 //! 3. Hand folders back to File Explorer (`platform/windows/folder_handler.rs`); a kept settings
@@ -274,9 +274,6 @@ pub(crate) enum Step {
     /// `%APPDATA%\Arke`: settings, workspaces, trusted host keys.
     DeleteSettings(PathBuf),
     KeepSettings(PathBuf),
-    /// `%APPDATA%\Arke` kept although it was to be deleted: handing folders back failed, and the
-    /// backup of what to put back is in it. Running the removal again can then finish (#360).
-    KeepForRetry(PathBuf),
     DeleteExe(PathBuf),
     KeepExe(PackageManager),
     /// The installer's uninstaller removes the files and the Start menu shortcut.
@@ -292,9 +289,6 @@ pub(crate) fn plan(m: &Machine, keep_settings: bool) -> Vec<Step> {
     }
     let arke = |base: &PathBuf| base.join("Arke");
     let mut steps = vec![Step::QuitArke];
-    if m.service {
-        steps.push(Step::RemoveService);
-    }
     steps.push(Step::RestoreFolderHandler {
         settings: m
             .appdata
@@ -302,6 +296,10 @@ pub(crate) fn plan(m: &Machine, keep_settings: bool) -> Vec<Step> {
             .filter(|_| keep_settings)
             .map(|a| arke(a).join("settings.json")),
     });
+    // Recovery is the precondition for every destructive uninstall operation.
+    if m.service {
+        steps.push(Step::RemoveService);
+    }
     if let Some(appdata) = &m.appdata {
         // The installer's own Start menu shortcut goes with its uninstaller.
         if !m.setup {
@@ -528,7 +526,6 @@ pub(crate) fn label(step: &Step) -> String {
         Step::DeleteData(p) => t!("uninstall.step_data", path = path(p)),
         Step::DeleteSettings(p) => t!("uninstall.step_settings", path = path(p)),
         Step::KeepSettings(p) => t!("uninstall.step_keep_settings", path = path(p)),
-        Step::KeepForRetry(p) => t!("uninstall.step_keep_for_retry", path = path(p)),
         Step::DeleteExe(p) => t!("uninstall.step_exe", path = path(p)),
         Step::KeepExe(m) => t!(
             "uninstall.step_keep_exe",
@@ -541,14 +538,24 @@ pub(crate) fn label(step: &Step) -> String {
     .into_owned()
 }
 
-/// The step to run in place of `step`. When handing folders back failed earlier, the settings
-/// folder holds the backup that step restores from, so it stays for running the removal again
-/// instead of being deleted (#360).
-fn after_restore(step: Step, restore_failed: bool) -> Step {
-    match step {
-        Step::DeleteSettings(folder) if restore_failed => Step::KeepForRetry(folder),
-        other => other,
+/// Run the planned steps; quitting and exact Explorer recovery are mandatory gates.
+fn run_steps(
+    steps: Vec<Step>,
+    mut run: impl FnMut(&Step) -> Outcome,
+    mut report: impl FnMut(&Step, &Outcome),
+) -> Vec<(Step, Outcome)> {
+    let mut results = Vec::new();
+    for step in steps {
+        let outcome = run(&step);
+        report(&step, &outcome);
+        let blocked = matches!(step, Step::QuitArke | Step::RestoreFolderHandler { .. })
+            && matches!(outcome, Outcome::Failed(_));
+        results.push((step, outcome));
+        if blocked {
+            break;
+        }
     }
+    results
 }
 
 fn io_error(err: &std::io::Error) -> Outcome {
@@ -618,7 +625,6 @@ fn run_step(step: &Step, exe: &Path) -> Outcome {
         Step::KeepSettings(_) | Step::KeepExe(_) | Step::LeaveToSetup | Step::KeepShared(_) => {
             Outcome::Done(None)
         }
-        Step::KeepForRetry(_) => Outcome::Skipped(t!("uninstall.kept_for_retry").into_owned()),
         Step::DeleteExe(path) => match check_exe(path) {
             Err(refused) => Outcome::Failed(refused.to_string()),
             Ok(()) => schedule_exe_deletion(path).map_or_else(
@@ -753,19 +759,21 @@ pub(crate) fn run_cli(args: &[String]) -> std::process::ExitCode {
         return std::process::ExitCode::FAILURE;
     }
     console::stdout(lead);
-    let mut restore_failed = false;
-    let results: Vec<(Step, Outcome)> = steps
-        .into_iter()
-        .map(|step| {
-            let step = after_restore(step, restore_failed);
-            let outcome = run_step(&step, &machine.exe);
-            restore_failed |= matches!(step, Step::RestoreFolderHandler { .. })
-                && matches!(outcome, Outcome::Failed(_));
-            console::stdout(&format!("{}\n", report_line(&step, &outcome)));
-            (step, outcome)
-        })
-        .collect();
-    let (text, ok) = summary(&results);
+    let results = run_steps(
+        steps,
+        |step| run_step(step, &machine.exe),
+        |step, outcome| console::stdout(&format!("{}\n", report_line(step, outcome))),
+    );
+    let (mut text, ok) = summary(&results);
+    if matches!(
+        results.last(),
+        Some((Step::QuitArke | Step::RestoreFolderHandler { .. }, Outcome::Failed(_)))
+    ) {
+        let retry = "Uninstall stopped before deleting the application or its settings. Keep the original snapshot. Quit Arke and review Restore-Explorer.ps1 in %APPDATA%\\ArkeExplorerRecovery; use Plan first, then retry exact recovery.";
+        console::stderr(&format!("{retry}\n"));
+        text.push_str("\n\n");
+        text.push_str(retry);
+    }
     if !options.quiet {
         message_box(&text, false, !ok);
     }
@@ -867,8 +875,8 @@ mod tests {
             steps,
             vec![
                 Step::QuitArke,
-                Step::RemoveService,
                 Step::RestoreFolderHandler { settings: None },
+                Step::RemoveService,
                 Step::DeleteShortcut(
                     Shortcut::StartMenu,
                     PathBuf::from(
@@ -1133,29 +1141,27 @@ mod tests {
         assert!(summary(&results[..2]).1);
     }
 
-    /// #360: when handing folders back failed, the settings folder that holds its backup isn't
-    /// deleted (even with --purge): running the removal again can still finish. Otherwise it goes
-    /// as planned, and nothing else changes.
     #[test]
-    fn the_settings_stay_when_folders_were_not_handed_back() {
-        let settings = PathBuf::from(r"C:\Users\me\AppData\Roaming\Arke");
-        assert_eq!(
-            after_restore(Step::DeleteSettings(settings.clone()), true),
-            Step::KeepForRetry(settings.clone())
-        );
-        assert_eq!(
-            after_restore(Step::DeleteSettings(settings.clone()), false),
-            Step::DeleteSettings(settings.clone())
-        );
-        let data = PathBuf::from(r"C:\Users\me\AppData\Local\Arke");
-        assert_eq!(
-            after_restore(Step::DeleteData(data.clone()), true),
-            Step::DeleteData(data)
-        );
-        assert!(label(&Step::KeepForRetry(settings.clone())).contains(r"Roaming\Arke"));
-        assert!(matches!(
-            run_step(&Step::KeepForRetry(settings), Path::new(r"C:\x\arke.exe")),
-            Outcome::Skipped(_)
-        ));
+    fn uninstall_stops_before_any_removal_on_recovery_failure() {
+        let steps = vec![
+            Step::QuitArke,
+            Step::RestoreFolderHandler { settings: None },
+            Step::RemoveService,
+            Step::DeleteSettings(PathBuf::from(r"C:\settings")),
+            Step::DeleteExe(PathBuf::from(r"C:\arke.exe")),
+        ];
+        let failed = run_steps(steps.clone(), |step| {
+            if matches!(step, Step::RestoreFolderHandler { .. }) {
+                Outcome::Failed("drift".into())
+            } else {
+                Outcome::Done(None)
+            }
+        }, |_, _| {});
+        assert_eq!(failed.len(), 2);
+        assert!(matches!(failed[1].1, Outcome::Failed(_)));
+        let quit_failed = run_steps(steps.clone(), |_| Outcome::Failed("still running".into()), |_, _| {});
+        assert_eq!(quit_failed.len(), 1);
+        let success = run_steps(steps.clone(), |_| Outcome::Done(None), |_, _| {});
+        assert_eq!(success.len(), steps.len());
     }
 }

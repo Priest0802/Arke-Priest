@@ -8,7 +8,9 @@ param(
     [Parameter(Mandatory=$true)][string]$SnapshotPath,
     [string]$ExePath,
     # A synthetic registry file for tests only; cannot reach the real registry.
-    [string]$FixturePath
+    [string]$FixturePath,
+    # Only the exact running Arke process which invoked this script may use this internal option.
+    [int]$ManagedAppPid = 0
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -105,8 +107,11 @@ if ($FixturePath) {
     if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) { throw 'Use native 64-bit Windows PowerShell' }
     $hostId = [Environment]::MachineName
     $userId = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    if ($Scope -eq 'User' -and ([Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        throw 'Per-user pilot recovery must run in the original non-elevated user session'
+    }
     # This protects live testing and normal restore from a resident Win+E hook/re-apply race.
-    if ($Action -eq 'Restore' -and @(Get-Process -ErrorAction SilentlyContinue | Where-Object ProcessName -match '^arke(?:-|$)').Count -gt 0) {
+    if ($Action -eq 'Restore' -and $ManagedAppPid -eq 0 -and @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match '^arke(?:-|$)' -and $_.ProcessName -ine 'arke-indexd' }).Count -gt 0) {
         throw 'Arke processes are running. Quit Arke and disable its autostart before recovery.'
     }
     Add-Type -TypeDefinition @'
@@ -256,6 +261,16 @@ if ($Action -eq 'Capture') {
 $snapshot = Read-Json $SnapshotPath
 if ($snapshot.version -ne 1 -or $snapshot.scope -cne $Scope -or $snapshot.host -ine $hostId -or $snapshot.user -ine $userId) { throw 'Snapshot version, scope or identity does not match this session' }
 if ($ExePath -and $snapshot.exe -ine $ExePath) { throw 'Executable path mismatch' }
+if ($ManagedAppPid) {
+    if ($FixturePath -or $Action -ne 'Restore' -or $Scope -ne 'User') { throw 'Managed restore is only for the real per-user restore initiated by Arke' }
+    $ownProcess = Get-Process -Id $ManagedAppPid -ErrorAction Stop
+    $parentPid = (Get-CimInstance Win32_Process -Filter ("ProcessId=" + $PID)).ParentProcessId
+    if ($parentPid -ne $ManagedAppPid -or $ownProcess.Path -ine $snapshot.exe -or
+        @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match '^arke(?:-|$)' -and $_.ProcessName -ine 'arke-indexd' -and $_.Id -ne $ManagedAppPid }).Count -gt 0) {
+        throw 'Managed recovery requires the exact originating Arke process and no other running Arke'
+    }
+}
+
 $specs = @(Specs $snapshot.exe)
 $keys = @(All-Keys $specs)
 if (@($snapshot.entries).Count -ne $specs.Count) { throw 'Snapshot is incomplete or contains extra entries' }

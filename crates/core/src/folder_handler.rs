@@ -1295,23 +1295,25 @@ mod tests {
         Path::new(EXE)
     }
 
-    /// The installer hands folders back without the program, so it has its own list: every verb
-    /// and place written here is in it.
+    /// The first-pilot installer delegates recovery to the standalone, exact-baseline helper.
     #[test]
-    fn the_installer_hands_back_every_verb() {
-        let script = include_str!("../../../installer/arke.iss");
-        let (_, hands_back) = script.split_once("procedure HandFoldersBack;").unwrap();
-        let (hands_back, _) = hands_back.split_once("\nend;").unwrap();
+    fn the_installer_uses_independent_recovery() {
+        let installer = include_str!("../../../installer/arke.iss");
+        let helper = include_str!("../../../tools/explorer-recovery/Restore-Explorer.ps1");
+        assert!(installer.contains("Restore-Explorer.ps1"));
+        assert!(installer.contains("-Action Restore -Scope User"));
+        assert!(installer.contains("InitializeUninstall"));
+        assert!(!installer.contains("RegDeleteKeyIncludingSubkeys"));
+        assert!(!installer.contains("Flags: uninsdeletekey"));
         for (verb, _) in FOLDER_VERBS {
-            let key = format!(r"'Software\Classes\Folder\shell\{verb}'");
-            assert!(hands_back.contains(&key), "{verb}");
+            assert!(helper.contains(verb));
         }
         for clsid in HOME_CLSIDS {
-            let call = format!("HandBackHome('{clsid}');");
-            assert!(hands_back.contains(&call), "{clsid}");
+            assert!(helper.contains(clsid));
         }
-        assert!(hands_back.contains(WIN_E_CLSID));
-        assert!(script.contains(STOCK_CLSID), "what HandBackHome looks for");
+        assert!(helper.contains(WIN_E_CLSID));
+        assert!(helper.contains(STOCK_CLSID));
+        assert!(helper.contains(ARKE_CLSID));
     }
 
     /// Problem reports say who handles Win+E and the folder verbs, by exe name only.
