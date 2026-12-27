@@ -152,3 +152,35 @@ versus permanent restoration behavior remain outstanding: direct command mode wi
 and preserved valid installed opt-in across ordinary quit are preferred but not yet claimed.
 No integration should be enabled for the first portable pilot; activation requires separate VM
 validation and user choice. Do not infer success based only on synthetic fixture tests.
+
+
+### Test-only native harness (local engineering branch)
+
+`test_native_recovery.py` generates the proposed single-root substitution in a fresh temporary
+folder and tests source isolation on every OS. It compiles the unchanged recovery API calls with
+the new private root. It is not part of the application's embedded or installer-packaged helper.
+The Python fixture writer uses independent ctypes calls on `RegLoadAppKeyW` handles; neither side
+uses a predefined registry root. Both specify `REG_PROCESS_APPKEY`, and each loaded handle is
+closed before the next process loads the same test file. The actual recovery script's identity,
+allowlist, process/elevation checks, validation, raw read/write, snapshot and guard are unchanged.
+On Windows run:
+
+```powershell
+python tools/explorer-recovery/test_native_recovery.py -v
+```
+
+The test prints native PowerShell 5.1 version, bitness and existing execution policy. If script
+execution is blocked, tests fail rather than override policy. Machine-scope cases refer only to
+synthetic keys inside the private hive and do not elevate; user-scope tests the full roundtrip
+under a non-elevated account, or asserts the existing elevated-token refusal (no capture, guard,
+or key creation) if the hosted runner has an elevated token. A refusal test is not a successful
+non-elevated roundtrip. No Windows run is claimed until
+executed on the approved disposable runner. This does not validate Explorer shell behavior,
+actual HKCU/HKLM routing, installer, process ownership, or recoverability after a real app crash;
+those are separate VM gates. This branch is local-only pending review; do not publish/release it
+or add this test to a live production machine.
+
+The separate `athena/recovery-private-hive-ci` review branch adds a narrowly scoped Windows job
+that calls Python from cmd.exe (avoiding the GitHub Actions PowerShell wrapper). It does not
+build, launch or install Arke, weaken execution policy, request elevation, publish artifacts,
+or mutate any production registry. The branch and workflow must remain unpublished until reviewed.

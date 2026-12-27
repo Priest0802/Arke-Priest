@@ -1,0 +1,28 @@
+name: recovery private application-hive tests
+
+# Dedicated reviewed branch only, no release/main/PR workflow or real device runner.
+on:
+  push:
+    branches: [athena/recovery-private-hive-ci]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  private-hive:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      # Use cmd to avoid Actions' PowerShell wrapper. The test itself invokes native
+      # 64-bit PowerShell 5.1 with normal -File and current execution policy.
+      - name: Test disposable process-private hives
+        shell: cmd
+        run: |
+          python --version
+          python tools/explorer-recovery/test_native_recovery.py -v
