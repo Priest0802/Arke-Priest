@@ -9,7 +9,7 @@ from pathlib import Path
 PROFILE_PATH = Path(__file__).with_name("profiles.json")
 PROFILE = json.loads(PROFILE_PATH.read_text(encoding="utf-8"))
 APPEARANCE = frozenset({
-    "theme", "dark_shade", "accent", "tint", "material", "backdrop", "background_image",
+    "accent", "tint", "material", "backdrop", "background_image",
 })
 
 
