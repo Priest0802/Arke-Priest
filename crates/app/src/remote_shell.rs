@@ -242,10 +242,7 @@ fn fetch_tree(
         // A folder link on the server is not followed (it may loop).
         EntryKind::Link { is_dir: true } => return Ok(false),
         EntryKind::File | EntryKind::Link { is_dir: false } => {
-            remotes.download_file(url, local, file_date(entry), sink)?;
-            if checked {
-                same_size(local, entry.size)?;
-            }
+            download_entry(remotes, url, entry, local, sink, checked)?;
         }
     }
     sink.item_done();
@@ -258,13 +255,21 @@ fn file_date(entry: &Entry) -> Option<SystemTime> {
     entry.modified.filter(|_| entry.kind == EntryKind::File)
 }
 
-/// Removes the copy `local` that didn't come out of `size` bytes, and says so.
-fn same_size(local: &Path, size: u64) -> Result<(), RemoteError> {
-    if std::fs::metadata(local).is_ok_and(|meta| meta.len() == size) {
-        return Ok(());
+/// A checked move validates the newly downloaded file before replacing anything at `local`.
+/// An ordinary copy still takes the bytes the device gives it (a phone may convert a photo).
+fn download_entry(
+    remotes: &Remotes,
+    url: &RemoteUrl,
+    entry: &Entry,
+    local: &Path,
+    sink: &Sink<'_>,
+    checked: bool,
+) -> Result<(), RemoteError> {
+    if checked {
+        remotes.download_file_checked(url, local, file_date(entry), entry.size, sink)
+    } else {
+        remotes.download_file(url, local, file_date(entry), sink)
     }
-    let _ = std::fs::remove_file(local);
-    Err(RemoteError::Incomplete)
 }
 
 /// Where the server's `entry` goes in the local folder `dir`: under a Windows name that isn't in
@@ -323,10 +328,7 @@ fn copy_between(
         EntryKind::File | EntryKind::Link { is_dir: false } => {
             let local = stage.join("file");
             // The upload dates the copy by this one.
-            remotes.download_file(from, &local, file_date(entry), sink)?;
-            if checked {
-                same_size(&local, entry.size)?;
-            }
+            download_entry(remotes, from, entry, &local, sink, checked)?;
             let whole = upload_tree(remotes, &local, to, sink)?;
             std::fs::remove_file(&local)?;
             Ok(whole)

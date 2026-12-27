@@ -674,6 +674,67 @@ mod tests {
         assert_eq!(std::fs::read(&dest).unwrap(), b"jpeg bytes");
     }
 
+    /// A checked download validates the staged bytes before replacing an existing file;
+    /// mismatches leave the original file untouched and clean up the partial copy (#2684).
+    #[test]
+    fn checked_phone_download_validates_size_before_replacing() {
+        let (_, remotes) = phone();
+        let photo = url(DCIM).join("IMG_0001.jpg");
+        let entry = remotes.stat(&photo).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("copy.jpg");
+        std::fs::write(&dest, b"old local photo").unwrap();
+        let old_modified = std::fs::metadata(&dest).unwrap().modified().unwrap();
+
+        for wrong_size in [entry.size - 1, entry.size + 1] {
+            let result = remotes.download_file_checked(
+                &photo,
+                &dest,
+                entry.modified,
+                wrong_size,
+                &NoProgress,
+            );
+            assert!(matches!(result, Err(RemoteError::Incomplete)), "{result:?}");
+            assert_eq!(std::fs::read(&dest).unwrap(), b"old local photo");
+            assert_eq!(
+                std::fs::metadata(&dest).unwrap().modified().unwrap(),
+                old_modified
+            );
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+        let cancelled = remotes.download_file_checked(
+            &photo,
+            &dest,
+            entry.modified,
+            entry.size,
+            &CancelAfter(Cell::new(4)),
+        );
+        assert!(
+            matches!(cancelled, Err(RemoteError::Cancelled)),
+            "{cancelled:?}"
+        );
+        assert_eq!(std::fs::read(&dest).unwrap(), b"old local photo");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+
+        let fresh = dir.path().join("fresh.jpg");
+        let result = remotes.download_file_checked(
+            &photo,
+            &fresh,
+            entry.modified,
+            entry.size + 1,
+            &NoProgress,
+        );
+        assert!(matches!(result, Err(RemoteError::Incomplete)), "{result:?}");
+        assert!(!fresh.exists());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+
+        remotes
+            .download_file_checked(&photo, &dest, entry.modified, entry.size, &NoProgress)
+            .unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"jpeg bytes");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
     /// A listing keeps only names of items in the folder; ones that would be a path, or empty,
     /// are left out.
     #[test]

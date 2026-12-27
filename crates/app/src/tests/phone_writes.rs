@@ -326,6 +326,87 @@ fn a_move_off_a_phone_lets_the_original_go_only_once_its_copy_is_whole() {
     assert!(devices.node(PHONE, "/Internal/DCIM/a.jpg").is_none());
 }
 
+/// A checked move over an existing local file must leave the old file and phone original in
+/// place when the phone returns fewer bytes than it reported (#2684).
+#[test]
+fn a_short_move_off_a_phone_keeps_the_file_it_was_to_replace() {
+    use crate::shell::{Landing, Placed, Seen, SettledOp};
+
+    for short in [true, false] {
+        let devices = plugged();
+        let reader: Arc<dyn Portable> = if short {
+            Arc::new(ShortReads(Arc::clone(&devices)))
+        } else {
+            Arc::clone(&devices) as Arc<dyn Portable>
+        };
+        let (_local, shell, dir) = phone_as(reader);
+        let source = PathBuf::from(DCIM).join("a.jpg");
+        let target = local_file(&dir, "a.jpg", "old local photo");
+        let old = std::fs::metadata(&target).unwrap();
+        let op = FileOp::Move {
+            sources: vec![source.clone()],
+            dest: dir.path().to_path_buf(),
+        };
+        let agreed = SettledOp {
+            items: vec![Placed {
+                source,
+                folder: dir.path().to_path_buf(),
+                landing: Landing::Replaces,
+            }],
+            replaced: vec![Seen {
+                path: target.clone(),
+                size: old.len(),
+                modified: old.modified().ok(),
+            }],
+            ..SettledOp::plain(op)
+        };
+        let result = shell
+            .file_op_settled(&agreed, None, &Arc::new(OpProgress::default()))
+            .0;
+        if short {
+            assert!(
+                matches!(result, Err(ShellError::Remote(RemoteError::Incomplete))),
+                "{result:?}"
+            );
+            assert_eq!(std::fs::read(&target).unwrap(), b"old local photo");
+            assert_eq!(
+                std::fs::metadata(&target).unwrap().modified().unwrap(),
+                old.modified().unwrap()
+            );
+            assert!(devices.node(PHONE, "/Internal/DCIM/a.jpg").is_some());
+        } else {
+            assert!(matches!(result, Ok(OpOutcome::Done)), "{result:?}");
+            assert_eq!(std::fs::read(&target).unwrap(), b"jpeg bytes");
+            assert!(devices.node(PHONE, "/Internal/DCIM/a.jpg").is_none());
+        }
+        assert!(!std::fs::read_dir(dir.path()).unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("arke-new-")
+        }));
+    }
+}
+
+/// A copy, unlike a move, still allows a phone to return a photo in another format or size.
+#[test]
+fn a_copy_off_a_phone_keeps_the_bytes_the_device_gives_it() {
+    let devices = plugged();
+    let (_local, shell, dir) = phone_as(Arc::new(ShortReads(Arc::clone(&devices))));
+    let op = FileOp::Copy {
+        sources: vec![PathBuf::from(DCIM).join("a.jpg")],
+        dest: dir.path().to_path_buf(),
+    };
+    let result = run(&shell, &op);
+    assert!(matches!(result, Ok(OpOutcome::Done)), "{result:?}");
+    assert_eq!(
+        std::fs::read(dir.path().join("a.jpg")).unwrap(),
+        b"jpeg byte"
+    );
+    assert!(devices.node(PHONE, "/Internal/DCIM/a.jpg").is_some());
+}
+
 /// Copies and moves between a phone's folders, and renames, new folders and deletes on it.
 /// `own`: the phone moves items itself; otherwise that goes by way of the PC, as every copy does.
 /// Returns the phone's journal.
