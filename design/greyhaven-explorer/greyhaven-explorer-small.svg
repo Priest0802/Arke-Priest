@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" role="img" aria-labelledby="title">
+  <title id="title">Greyhaven Explorer — compact harbor lighthouse folder</title>
+  <path d="M4 5h8l3 3h13a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"
+        fill="#31546a" stroke="#173546" stroke-width="1.5" stroke-linejoin="round"/>
+  <path d="M3 11h26v15l-1 1H4l-1-1z" fill="#142c3d" stroke="#a5c0c8" stroke-width="1"/>
+  <path d="M10 15 5 13v4l5-1zm12 0 5-2v4l-5-1z" fill="#5de2dd"/>
+  <path d="m16 9 6 4H10z" fill="#e5edf0"/>
+  <path d="M13 14h6v4h-6z" fill="#7fece6"/>
+  <path d="M13 19h6l2 6H11z" fill="#e5edf0"/>
+  <path d="M12 22h8v1h-8z" fill="#31546a"/>
+  <path d="M9 26h14" stroke="#5de2dd" stroke-width="1.5" stroke-linecap="round"/>
+</svg>
