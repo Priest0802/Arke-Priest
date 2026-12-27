@@ -84,17 +84,21 @@ origin.
 
 Plan reports counts. Restore preflights all managed values, refuses unexpected changes rather than
 overwriting them, then rechecks each value immediately before changing it. Every changed value
-is re-read. Newly created keys are removed only if empty (deepest first). Original existing keys
-are not removed. Unrelated added data is preserved and reported as an incomplete key-shape
-restore (exit 3); no arbitrary command tree is removed. The immutable snapshot is retained for
-retries. This is not an atomic registry transaction; concurrent changes can interrupt recovery
-and require a new read-only plan/review. Do not run with other registry editors/integration
-writers active. Do not treat a nonzero exit code as success.
+is re-read. **No registry keys are deleted**, including originally missing keys that are now
+empty: Win32 RegDeleteKeyW deletes a key and its values, so a foreign writer can add data after
+an emptiness check. Retained keys or missing original keys are reported as incomplete key-shape
+restoration (exit 3), even if every managed value matches. Empty HKCU class keys may affect
+HKLM fallback or Explorer behavior; this requires disposable Windows VM verification before
+release. Uninstall and reactivation remain blocked on incomplete restoration. This is not an
+atomic registry transaction: concurrent changes between read/write cannot be guaranteed safe.
+Do not run with other registry editors/integration writers active. The immutable snapshot and
+guard remain; do not treat a nonzero exit code as success.
 
 Exit 0: capture/plan succeeded, or all managed values and keys verified restored.
 Exit 1: validation, drift, access, concurrent-change, or operational error; inspect before retry.
-Exit 3: managed values restored but some key shapes differ because outside data or missing original
-keys prevent exact restoration. Retain baseline and review manually.
+Exit 3: managed values restored but some key shapes differ; originally missing keys are deliberately
+retained, or original keys are missing. No key deletion is attempted. Retain baseline and review
+manually, including actual Explorer behavior.
 
 ## Tests
 
@@ -103,11 +107,48 @@ PWSH=/path/to/pwsh python3 tools/explorer-recovery/test_recovery.py -v
 ```
 
 The tests run the actual script CLI using only synthetic fixture JSON files. They cover original
-types/raw bytes, missing values, existing key shape, repeated recovery, foreign drift, unrelated
-new data, immutable snapshots, incorrect identity/allowlist, missing snapshot, machine scope,
+types/raw bytes, missing values, exact preexisting key shape, retained new empty keys, repeated
+recovery, foreign drift, post-capture foreign data and missing original keys, immutable snapshots, incorrect identity/allowlist, missing snapshot, machine scope,
 and refusal to capture an already-integrated state. The native P/Invoke declaration has been
 compiled but not invoked in the cloud. Before release, validate Windows PowerShell 5.1 and both
 Windows architectures in clean disposable Windows VMs, including installed app broken/absent,
 Win+E behavior after quitting, original custom handler, update/new executable path, interrupted
 restore, and machine scope under intentionally approved admin credentials. Do not use a household
 or production computer as the test fixture.
+
+### Native Windows test gate (planned, not run)
+
+Use a fresh hosted Windows runner for fixture tests, with its normal execution policy. Record
+`$PSVersionTable.PSVersion` and `Get-ExecutionPolicy -List`; run the existing Python test file
+with `PWSH` pointing to the native 64-bit WindowsPowerShell v1.0 executable (PowerShell 5.1).
+If a script is blocked by policy, stop and report the gate blocked. Do not weaken policy, remove
+zone markers or inject script text into a command line.
+
+A future **test-only** backend can exercise the same Win32 API implementation without global
+registry writes. Generate a separate test script from the reviewed source by replacing only the
+C# root-handle provider with `RegLoadAppKeyW` loading an absolute, uniquely named disposable hive
+file, with `REG_PROCESS_APPKEY` (process-only). Verify the replacement count and reject any
+predefined HKCU/HKLM root constants in the generated script. On load failure stop, never fall
+back to a real predefined hive. Use a separate independent native reader/writer to seed and check
+raw values in the same private hive, across sequential child processes. Close all handles before
+removing test files. The test variant is not a packaged script, and does not permit arbitrary
+registry paths in production. A Windows runner must use its unchanged policy for this variant
+too. See Microsoft Win32 `RegLoadAppKeyW` documentation. Test capture/plan/restore, typed data,
+missing values, new key retention, foreign writes and interruption before/after individual writes.
+
+The actual app and installer still need an interactive disposable Windows VM (not a household
+machine). Start from clean checkpoints, standard user account, no real files or credentials;
+record exact HKCU/HKLM targeted raw values, key shape, snapshot hash and running process state.
+Acceptance matrix: (1) install and launch without opt-in, no routing change; (2) explicit opt-in
+only after immutable capture; (3) ordinary quit/relaunch, including closed application windows;
+(4) explicit emergency restoration, guard persistence, broken or missing Arke.exe; (5) native
+Win+E, Explorer.exe and explicit Explorer windows unaffected; (6) no HKLM COM registration,
+keyboard hook, Explorer watcher, or elevation prompt; (7) custom prior typed and missing values;
+(8) foreign drift and policy refusal without mutation/uninstall; (9) interrupted restore/retry;
+(10) wrong SID, elevated/32-bit PowerShell, different process, missing legacy snapshot refusal;
+(11) successful installer/uninstaller with exact preserved values; (12) retained empty HKCU class
+keys must not mask native HKLM handlers. Per-user COM registration/fallback and ordinary quit
+versus permanent restoration behavior remain outstanding: direct command mode without HKCU COM
+and preserved valid installed opt-in across ordinary quit are preferred but not yet claimed.
+No integration should be enabled for the first portable pilot; activation requires separate VM
+validation and user choice. Do not infer success based only on synthetic fixture tests.
