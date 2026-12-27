@@ -1,7 +1,5 @@
 {
   "base": {
-    "theme": "dark",
-    "dark_shade": "black",
     "accent": "#5de2dd",
     "tint": "#315b82",
     "background_image": null
