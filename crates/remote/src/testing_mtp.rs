@@ -735,6 +735,42 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
+    /// Replacement capabilities can change since a folder was listed. A device without rename
+    /// or delete must be refused before its original file or any staging file is touched.
+    #[test]
+    fn safe_replacement_requires_current_rename_and_delete_capabilities() {
+        let (devices, remotes) = phone();
+        let photo = url(DCIM).join("IMG_0001.jpg");
+        remotes.list(&url(DCIM)).unwrap();
+        assert!(remotes.ensure_safe_replacement(&photo).is_ok());
+        for access in [
+            Access {
+                rename: false,
+                ..Access::ALL
+            },
+            Access {
+                delete: false,
+                ..Access::ALL
+            },
+        ] {
+            devices.set_access(PHONE, Access::ALL);
+            remotes.ask_phone_access(&photo).unwrap();
+            devices.set_access(PHONE, access);
+            assert_eq!(remotes.phone_access(&photo), Some(Access::ALL));
+            let result = remotes.ensure_safe_replacement(&photo);
+            assert!(
+                matches!(result, Err(RemoteError::UnsafeReplace)),
+                "{result:?}"
+            );
+            assert_eq!(remotes.phone_access(&photo), Some(access));
+            assert_eq!(
+                devices.node(PHONE, &photo.path).unwrap().bytes(),
+                Some(&b"jpeg bytes"[..])
+            );
+            assert!(devices.journal().is_empty());
+        }
+    }
+
     /// A listing keeps only names of items in the folder; ones that would be a path, or empty,
     /// are left out.
     #[test]

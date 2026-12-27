@@ -413,6 +413,24 @@ remote.unsupported:
   uk: Пристрій не може виконати це самостійно
   sk: Zariadenie to samo nedokáže
   cs: Zařízení to samo nedokáže
+remote.unsafe_replace:
+  en: This device cannot safely replace the existing file. Choose Keep both or copy to another folder
+  zh-TW: 此裝置無法安全地取代現有檔案。請選擇保留兩者，或複製到其他資料夾
+  zh-CN: 此设备无法安全地替换现有文件。请选择保留两者，或复制到其他文件夹
+  de: Dieses Gerät kann die vorhandene Datei nicht sicher ersetzen. Behalten Sie beide oder kopieren Sie in einen anderen Ordner
+  es: Este dispositivo no puede reemplazar el archivo existente de forma segura. Elige conservar ambos o copia a otra carpeta
+  pt-BR: Este dispositivo não pode substituir o arquivo existente com segurança. Escolha manter ambos ou copie para outra pasta
+  ja: このデバイスでは既存のファイルを安全に置き換えられません。両方を保持するか、別のフォルダーにコピーしてください
+  ru: Это устройство не может безопасно заменить существующий файл. Сохраните оба файла или скопируйте в другую папку
+  fr: Cet appareil ne peut pas remplacer le fichier existant en toute sécurité. Conservez les deux fichiers ou copiez dans un autre dossier
+  ko: 이 장치에서는 기존 파일을 안전하게 바꿀 수 없습니다. 둘 다 유지하거나 다른 폴더로 복사하세요
+  th: อุปกรณ์นี้ไม่สามารถแทนที่ไฟล์ที่มีอยู่ได้อย่างปลอดภัย ให้เลือกเก็บทั้งสองไฟล์หรือคัดลอกไปยังโฟลเดอร์อื่น
+  vi: Thiết bị này không thể thay thế tệp hiện có một cách an toàn. Hãy chọn giữ cả hai hoặc sao chép vào thư mục khác
+  it: Questo dispositivo non può sostituire in sicurezza il file esistente. Conserva entrambi i file o copia in un'altra cartella
+  pl: To urządzenie nie może bezpiecznie zastąpić istniejącego pliku. Zachowaj oba pliki lub skopiuj do innego folderu
+  uk: Цей пристрій не може безпечно замінити наявний файл. Збережіть обидва файли або скопіюйте в іншу папку
+  sk: Toto zariadenie nedokáže bezpečne nahradiť existujúci súbor. Ponechajte oba súbory alebo kopírujte do iného priečinka
+  cs: Toto zařízení nedokáže bezpečně nahradit existující soubor. Ponechte oba soubory nebo kopírujte do jiné složky
 remote.no_space:
   en: There isn't enough free space on the device
   zh-TW: 裝置上的可用空間不足
