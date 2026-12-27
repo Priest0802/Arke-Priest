@@ -95,7 +95,8 @@ fn summarized<T>(
     };
     let started = std::time::Instant::now();
     let done = run();
-    summarize(items, started, progress, &done.0);
+    let permanent = matches!(op, FileOp::Delete { recycle: false, .. });
+    summarize_with_lookup(items, started, progress, &done.0, !permanent);
     done
 }
 
@@ -107,6 +108,16 @@ pub(super) fn summarize(
     started: std::time::Instant,
     progress: &crate::types::OpProgress,
     result: &Result<OpOutcome, PlatformError>,
+) {
+    summarize_with_lookup(items, started, progress, result, true);
+}
+
+fn summarize_with_lookup(
+    items: usize,
+    started: std::time::Instant,
+    progress: &crate::types::OpProgress,
+    result: &Result<OpOutcome, PlatformError>,
+    lookup: bool,
 ) {
     use std::sync::atomic::Ordering;
     let failed: &[ItemFailure] = match result {
@@ -123,10 +134,17 @@ pub(super) fn summarize(
         files: &progress.log.files,
         failed,
     };
-    progress.log.set_line(crate::op_summary::summary(
-        &facts,
-        crate::windows::inuse::holders,
-    ));
+    progress
+        .log
+        .set_line(crate::op_summary::summary(&facts, |path| {
+            if lookup {
+                crate::windows::inuse::holders(path)
+            } else {
+                // Permanent deletion already has a specific error; do not reopen a locked
+                // file in the log path and delay the report.
+                Vec::new()
+            }
+        }));
 }
 
 /// [`perform_tracked`], without the summary.

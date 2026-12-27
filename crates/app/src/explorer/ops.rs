@@ -1101,7 +1101,7 @@ impl JobEnv {
     ) -> Result<crate::op_queue::Turn<'static>, OpOutcome> {
         let fs = &*self.fs;
         crate::op_queue::enter(claim, self.serialize, progress, || {
-            crate::op_queue::transfer_is_small(fs, sources)
+            crate::op_queue::transfer_is_small(fs, sources, &progress.cancel)
         })
         .ok_or(OpOutcome::Cancelled)
     }

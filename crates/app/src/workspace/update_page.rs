@@ -57,6 +57,23 @@ pub(super) fn update_card(
     ui: &Ui,
     cx: &mut Context<SettingsPanel>,
 ) -> AnyElement {
+    if !crate::update_quiet::pilot_allows(cx) {
+        let message = update::FORK_UPDATES_DISABLED;
+        return expander_spoken(
+            "update",
+            Icon::Update,
+            t!("update.title"),
+            (t!("update.desc_short"), Some(message.to_owned())),
+            div()
+                .text_size(theme::fs_12())
+                .text_color(theme::text_muted())
+                .when(!open, |d| d.child(message))
+                .into_any_element(),
+            open,
+            status_block(Status::plain(Icon::Info, theme::text_muted(), message)),
+            cx,
+        );
+    }
     let state = UpdateState::get(cx);
     let admin = needs_admin(&state, cx);
     let spoken = summary(&state, admin);
@@ -815,7 +832,8 @@ impl Workspace {
 /// version comes (`update_dismissed`); the sidebar badge and Settings › About stay.
 fn update_notice(cx: &mut Context<Workspace>) -> Option<AnyElement> {
     // A background download says nothing while it runs, and once ready only the sidebar badge.
-    if update::package_manager().is_some()
+    if !crate::update_quiet::pilot_allows(cx)
+        || update::package_manager().is_some()
         || crate::update_quiet::hidden(cx)
         || crate::update_quiet::ready_quietly(cx)
     {

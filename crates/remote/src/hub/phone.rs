@@ -116,6 +116,20 @@ impl Remotes {
         Ok(self.ask_phone_access(url)?.free)
     }
 
+    /// Confirms that a replacement can stage the new file beside the old one, then rename and
+    /// remove the old one. A device without the necessary commands must never delete the old
+    /// file first. Refresh the device's capabilities rather than trusting a stale listing.
+    /// Servers retain their normal replacement behavior.
+    pub fn ensure_safe_replacement(&self, url: &RemoteUrl) -> RemoteResult<()> {
+        if url.scheme.is_mtp() {
+            let access = self.ask_phone_access(url)?;
+            if !access.rename || !access.delete {
+                return Err(RemoteError::UnsafeReplace);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn phone_mkdir(&self, url: &RemoteUrl) -> RemoteResult<()> {
         if !self.phone_access_now(url)?.create {
             return Err(RemoteError::ReadOnly);

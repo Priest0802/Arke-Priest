@@ -242,10 +242,7 @@ fn fetch_tree(
         // A folder link on the server is not followed (it may loop).
         EntryKind::Link { is_dir: true } => return Ok(false),
         EntryKind::File | EntryKind::Link { is_dir: false } => {
-            remotes.download_file(url, local, file_date(entry), sink)?;
-            if checked {
-                same_size(local, entry.size)?;
-            }
+            download_entry(remotes, url, entry, local, sink, checked)?;
         }
     }
     sink.item_done();
@@ -258,13 +255,21 @@ fn file_date(entry: &Entry) -> Option<SystemTime> {
     entry.modified.filter(|_| entry.kind == EntryKind::File)
 }
 
-/// Removes the copy `local` that didn't come out of `size` bytes, and says so.
-fn same_size(local: &Path, size: u64) -> Result<(), RemoteError> {
-    if std::fs::metadata(local).is_ok_and(|meta| meta.len() == size) {
-        return Ok(());
+/// A checked move validates the newly downloaded file before replacing anything at `local`.
+/// An ordinary copy still takes the bytes the device gives it (a phone may convert a photo).
+fn download_entry(
+    remotes: &Remotes,
+    url: &RemoteUrl,
+    entry: &Entry,
+    local: &Path,
+    sink: &Sink<'_>,
+    checked: bool,
+) -> Result<(), RemoteError> {
+    if checked {
+        remotes.download_file_checked(url, local, file_date(entry), entry.size, sink)
+    } else {
+        remotes.download_file(url, local, file_date(entry), sink)
     }
-    let _ = std::fs::remove_file(local);
-    Err(RemoteError::Incomplete)
 }
 
 /// Where the server's `entry` goes in the local folder `dir`: under a Windows name that isn't in
@@ -323,10 +328,7 @@ fn copy_between(
         EntryKind::File | EntryKind::Link { is_dir: false } => {
             let local = stage.join("file");
             // The upload dates the copy by this one.
-            remotes.download_file(from, &local, file_date(entry), sink)?;
-            if checked {
-                same_size(&local, entry.size)?;
-            }
+            download_entry(remotes, from, entry, &local, sink, checked)?;
             let whole = upload_tree(remotes, &local, to, sink)?;
             std::fs::remove_file(&local)?;
             Ok(whole)
@@ -348,6 +350,7 @@ fn beside(url: &RemoteUrl, what: &str) -> Result<RemoteUrl, RemoteError> {
 /// Puts `new`, already on the server, in the place of what is at `url`. That is renamed out of
 /// the way first and deleted last, and put back if `new` can't take its place.
 fn swap_in(remotes: &Remotes, new: &RemoteUrl, url: &RemoteUrl) -> Result<(), RemoteError> {
+    remotes.ensure_safe_replacement(url)?;
     let old = beside(url, "old")?;
     remotes.rename(url, &old)?;
     if let Err(e) = remotes.rename(new, url) {
@@ -371,16 +374,9 @@ fn put_remote(
     if !replace {
         return put(url);
     }
-    // A device that can't rename has no way to put a file beside the old one and swap them: the
-    // old one is deleted, then the new one written (#2281).
-    if url.scheme.is_mtp()
-        && remotes
-            .phone_access(url)
-            .is_some_and(|access| !access.rename)
-    {
-        remotes.delete(url, &arke_remote::hub::NoProgress)?;
-        return put(url);
-    }
+    // A device without rename/delete cannot safely swap the staged file for an old one. Refuse
+    // before writing or deleting anything instead of destroying the destination first (#2281).
+    remotes.ensure_safe_replacement(url)?;
     let part = beside(url, "new")?;
     let result = put(&part).and_then(|whole| swap_in(remotes, &part, url).map(|()| whole));
     if result.is_err() {
@@ -3029,6 +3025,50 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), b"other");
         assert_eq!(names(&here), ["a.txt"]);
+    }
+
+    /// The absence of rename must refuse a replacement before calling even a failing or
+    /// cancelled upload closure, and before an on-device swap tries to rename the destination.
+    #[test]
+    fn a_phone_without_renames_never_begins_replacement() {
+        let (devices, remotes, _cache) = phone();
+        let folder = RemoteUrl::from_path(Path::new("mtp://phone/Internal/DCIM")).unwrap();
+        let target = folder.join("a.jpg");
+        remotes.list(&folder).unwrap();
+        devices.set_access(
+            "phone",
+            arke_remote::mtp::Access {
+                rename: false,
+                ..arke_remote::mtp::Access::ALL
+            },
+        );
+        let result = put_remote(&remotes, &target, true, |_| {
+            panic!("must not begin a replacement upload")
+        });
+        assert!(
+            matches!(result, Err(RemoteError::UnsafeReplace)),
+            "{result:?}"
+        );
+        let result = swap_in(&remotes, &folder.join("b.jpg"), &target);
+        assert!(
+            matches!(result, Err(RemoteError::UnsafeReplace)),
+            "{result:?}"
+        );
+        assert_eq!(
+            devices
+                .node("phone", "/Internal/DCIM/a.jpg")
+                .unwrap()
+                .bytes(),
+            Some(&b"jpeg bytes"[..])
+        );
+        assert_eq!(
+            devices
+                .node("phone", "/Internal/DCIM/b.jpg")
+                .unwrap()
+                .bytes(),
+            Some(&b"more jpeg bytes"[..])
+        );
+        assert!(devices.journal().is_empty());
     }
 
     /// A staging that fails partway, or goes over the limit, deletes its folder again (#529).

@@ -286,6 +286,15 @@ pub trait Fs: Send + Sync + 'static {
     fn scan_sizes(&self, dir: &Path, each: &mut dyn FnMut(SizeItem)) -> io::Result<()> {
         scan_sizes_by_listing(self, dir, each)
     }
+    /// Like `scan_sizes`, but the caller may stop a bounded size probe by returning false.
+    /// Local file systems end their actual enumeration then; a single OS read may still block.
+    fn scan_sizes_while(
+        &self,
+        dir: &Path,
+        each: &mut dyn FnMut(SizeItem) -> bool,
+    ) -> io::Result<()> {
+        scan_sizes_by_listing_while(self, dir, each)
+    }
     /// What the archive says of the folder `folder` in it and of its items
     /// ([`crate::archive_fs::ArchiveFs::facts`]). Only places in archives have any.
     fn archive_facts(&self, folder: &Path) -> io::Result<FolderFacts> {
@@ -328,8 +337,20 @@ pub fn scan_sizes_by_listing<F: Fs + ?Sized>(
     dir: &Path,
     each: &mut dyn FnMut(SizeItem),
 ) -> io::Result<()> {
+    scan_sizes_by_listing_while(fs, dir, &mut |item| {
+        each(item);
+        true
+    })
+}
+
+/// A wrapper's breakable size probe when only its ordinary listing is available.
+pub fn scan_sizes_by_listing_while<F: Fs + ?Sized>(
+    fs: &F,
+    dir: &Path,
+    each: &mut dyn FnMut(SizeItem) -> bool,
+) -> io::Result<()> {
     for entry in fs.read_dir(dir)? {
-        each(match entry {
+        let item = match entry {
             Ok(e) => match e.kind {
                 EntryKind::File => SizeItem::File(e.size),
                 EntryKind::Dir => SizeItem::Dir {
@@ -339,7 +360,10 @@ pub fn scan_sizes_by_listing<F: Fs + ?Sized>(
                 EntryKind::Link { .. } => SizeItem::Link,
             },
             Err(_) => SizeItem::Unreadable,
-        });
+        };
+        if !each(item) {
+            break;
+        }
     }
     Ok(())
 }
@@ -602,6 +626,38 @@ impl Fs for RealFs {
         crate::winfs::scan_sizes(dir, each)
     }
 
+    fn scan_sizes_while(
+        &self,
+        dir: &Path,
+        each: &mut dyn FnMut(SizeItem) -> bool,
+    ) -> io::Result<()> {
+        debug_assert_not_ui_thread("scan_sizes_while", dir);
+        #[cfg(windows)]
+        {
+            crate::winfs::scan_sizes_while(dir, each)
+        }
+        #[cfg(not(windows))]
+        {
+            // Do not use read_dir's inode sorting here: it eagerly collects the whole large
+            // directory before yielding its first item. Keep the exact native path names.
+            for entry in std::fs::read_dir(dir)? {
+                let item = match entry.and_then(|e| e.metadata().map(|m| (e, m))) {
+                    Ok((_, meta)) if meta.file_type().is_symlink() => SizeItem::Link,
+                    Ok((entry, meta)) if meta.is_dir() => SizeItem::Dir {
+                        name: entry.file_name(),
+                        modified: meta.modified().ok(),
+                    },
+                    Ok((_, meta)) => SizeItem::File(meta.len()),
+                    Err(_) => SizeItem::Unreadable,
+                };
+                if !each(item) {
+                    break;
+                }
+            }
+            Ok(())
+        }
+    }
+
     fn watch_tree(&self, path: &Path, on_event: WatchCallback) -> io::Result<Box<dyn Send>> {
         debug_assert_not_ui_thread("watch_tree", path);
         watch_with(path, notify::RecursiveMode::Recursive, on_event)
@@ -780,6 +836,27 @@ fn arm_watcher(
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    /// The native bounded probe must stop producing entries as soon as the caller has enough,
+    /// unlike a normal full folder-size walk.
+    #[test]
+    fn scan_sizes_while_stops_after_requested_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..12 {
+            std::fs::write(dir.path().join(format!("synthetic-{i}")), b"x").unwrap();
+        }
+        let mut seen = 0;
+        RealFs
+            .scan_sizes_while(dir.path(), &mut |item| {
+                if matches!(item, SizeItem::File(_)) {
+                    seen += 1;
+                }
+                seen < 2
+            })
+            .unwrap();
+        assert_eq!(seen, 2);
+    }
+
     use parking_lot::Mutex;
     use std::collections::HashSet;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

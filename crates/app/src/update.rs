@@ -107,10 +107,27 @@ impl Ord for Version {
 
 // ───────────────────────── Releases ─────────────────────────
 
+// Fork pilot safeguard (#3043), added 2026-12-27. Upstream signatures authenticate upstream
+// Arke, not this fork. No settings, environment variable or release metadata can opt in.
+pub(crate) const FORK_UPDATES_ENABLED: bool = false;
+pub(crate) const FORK_UPDATES_DISABLED: &str =
+    "Updates are disabled for this fork until a reviewed release channel is available.";
+
+pub(crate) fn require_fork_updates() -> Result<(), UpdateError> {
+    if FORK_UPDATES_ENABLED {
+        Ok(())
+    } else {
+        Err(UpdateError::ForkDisabled)
+    }
+}
+
 /// Why checking, downloading or installing an update failed. Display is the text shown in
 /// Settings > About.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum UpdateError {
+    /// The pilot does not trust upstream binaries as fork updates.
+    #[error("{FORK_UPDATES_DISABLED}")]
+    ForkDisabled,
     /// This build has no release repository to check.
     #[error("{}", t!("update.no_source"))]
     NoSource,
@@ -278,6 +295,7 @@ fn pick_for(json: &str, channel: Channel, current: &Version, suffix: &str) -> Op
 
 /// Check once (background thread): `Ok(None)` means up to date.
 pub(crate) fn check(channel: Channel) -> Result<Option<Release>, UpdateError> {
+    require_fork_updates()?;
     let repo = build_info::RELEASES_REPO;
     if repo.is_empty() {
         return Err(UpdateError::NoSource);
@@ -326,6 +344,7 @@ fn with_signed_notes(mut release: Release, repo: &str) -> Release {
 /// The text at `url` (release asset `asset` of `version`), once its signature (`<url>.minisig`)
 /// checks out. Blocks on the network: background thread.
 pub(crate) fn signed_text(url: &str, asset: &str, version: &str) -> Result<String, UpdateError> {
+    require_fork_updates()?;
     let text = routed_text(url, &[])?;
     let signature = signature_at(&format!("{url}.minisig"))?;
     if let Err(err) = crate::update_sig::verify(text.as_bytes(), &signature, asset, version) {
@@ -505,6 +524,7 @@ pub(crate) fn download(
     release: &Release,
     progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> Result<PathBuf, UpdateError> {
+    require_fork_updates()?;
     let dir = updates_dir().ok_or(UpdateError::NoUpdatesDir)?;
     download_to(&dir, release, &mut |done, total| {
         progress(done, total);
@@ -519,6 +539,7 @@ pub(crate) fn download_to(
     release: &Release,
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
 ) -> Result<PathBuf, UpdateError> {
+    require_fork_updates()?;
     std::fs::create_dir_all(dir)?;
     let target = dir.join(&release.exe_name);
     let part = part_path(&target);
@@ -670,6 +691,7 @@ fn open_held(file: &Path) -> std::io::Result<std::fs::File> {
 /// Replace the running exe (background thread): `arke.exe` -> `arke.exe.old`, the new one becomes
 /// `arke.exe`. Returns the new exe's path.
 pub(crate) fn install(new_exe: &Path) -> Result<PathBuf, UpdateError> {
+    require_fork_updates()?;
     // The installer replaces the exe itself when it runs (`restart`), checked then.
     if is_setup(new_exe) {
         return Ok(new_exe.to_path_buf());
@@ -684,6 +706,7 @@ pub(crate) fn install(new_exe: &Path) -> Result<PathBuf, UpdateError> {
 /// The swap of [`install`] alone, for a download that just passed [`check_download`] and is still
 /// held by it. The download stays, so [`roll_back`] undoes all of it. Returns the new exe's path.
 pub(crate) fn put_in(new_exe: &Path) -> Result<PathBuf, UpdateError> {
+    require_fork_updates()?;
     let me = crate::paths::own_exe()?;
     swap_in(new_exe, &me)?;
     Ok(me)
@@ -918,6 +941,7 @@ fn delete_old(exe: &Path) {
 /// this version or older (the update that ran, or one overtaken). Returns a download for a newer
 /// version, waiting to be installed (downloaded in the background before a restart).
 pub(crate) fn clean_up_old() -> Option<PathBuf> {
+    require_fork_updates().ok()?;
     if let Ok(me) = crate::paths::own_exe() {
         delete_old(&me);
     }
@@ -1347,21 +1371,27 @@ impl UpdateState {
 
     #[cfg(test)]
     pub(crate) fn set_for_test(cx: &mut App, state: Self) {
+        crate::update_quiet::allow_simulated_ui_for_test(cx);
         Self::set(cx, state);
     }
 
     /// A new version is available (whether the sidebar shows a hint). Not while it downloads in
     /// the background: nothing to do until it is ready.
     pub(crate) fn has_news(cx: &App) -> bool {
-        matches!(
-            Self::get(cx),
-            Self::Available(_) | Self::Downloading(..) | Self::Ready(..) | Self::Canceled(..)
-        ) && !crate::update_quiet::hidden(cx)
+        crate::update_quiet::pilot_allows(cx)
+            && matches!(
+                Self::get(cx),
+                Self::Available(_) | Self::Downloading(..) | Self::Ready(..) | Self::Canceled(..)
+            )
+            && !crate::update_quiet::hidden(cx)
     }
 }
 
 /// Check for updates in the background; results go to [`UpdateState`].
 pub(crate) fn start_check(channel: Channel, cx: &mut App) {
+    if !crate::update_quiet::pilot_allows(cx) {
+        return;
+    }
     if matches!(
         UpdateState::get(cx),
         UpdateState::Checking | UpdateState::Downloading(..)
@@ -1390,6 +1420,9 @@ pub(crate) fn checked(
     result: Result<Option<Release>, UpdateError>,
     cx: &mut App,
 ) {
+    if !crate::update_quiet::pilot_allows(cx) {
+        return;
+    }
     // The channel changed while this was running: its answer is for the old one.
     let now = crate::settings::SettingsStore::global(cx)
         .read(cx)
@@ -1422,6 +1455,9 @@ pub(crate) fn checked(
 /// Download and swap in the new version in the background; progress and result go to
 /// [`UpdateState`].
 pub(crate) fn start_download(release: Release, cx: &mut App) {
+    if !crate::update_quiet::pilot_allows(cx) {
+        return;
+    }
     // Chosen by hand: a background download or its next try stops.
     crate::update_quiet::stop(cx);
     UpdateState::set(
@@ -1473,6 +1509,9 @@ pub(crate) fn start_download(release: Release, cx: &mut App) {
 /// An installer is handled by [`run_setup`], a background download by `update_quiet.rs`. Waits
 /// for the running file operations.
 pub(crate) fn restart(exe: &Path, cx: &mut App) {
+    if !crate::update_quiet::pilot_allows(cx) {
+        return;
+    }
     if needs_admin(exe, cx) {
         update_as_admin(exe, cx);
         return;
@@ -1486,6 +1525,9 @@ pub(crate) fn restart(exe: &Path, cx: &mut App) {
 }
 
 fn restart_into(exe: &Path, cx: &mut App) {
+    if require_fork_updates().is_err() {
+        return;
+    }
     if is_setup(exe) {
         run_setup(exe, cx);
         return;
@@ -1552,11 +1594,17 @@ pub(crate) fn admin_setup_running(cx: &App) -> bool {
 /// starts as this user and this one quits; refused or failed, this version stays and the card
 /// says the update wasn't installed, with "Try again".
 pub(crate) fn update_as_admin(file: &Path, cx: &mut App) {
+    if !crate::update_quiet::pilot_allows(cx) {
+        return;
+    }
     let file = file.to_path_buf();
     crate::update_quiet::restart_when_done(move |cx| run_as_admin(&file, cx), cx);
 }
 
 fn run_as_admin(file: &Path, cx: &mut App) {
+    if require_fork_updates().is_err() {
+        return;
+    }
     if !claim_setup() {
         return;
     }
@@ -1615,6 +1663,9 @@ fn run_as_admin(file: &Path, cx: &mut App) {
 /// without changing anything, and Arke, still open, says the update didn't happen. Quitting right
 /// away would leave the user with no Arke and nothing to say why.
 fn run_setup(exe: &Path, cx: &mut App) {
+    if require_fork_updates().is_err() {
+        return;
+    }
     use crate::update_quiet::Host as _;
     use std::sync::atomic::Ordering;
     if SETUP_RUNNING.swap(true, Ordering::SeqCst) {
@@ -1834,6 +1885,9 @@ pub(crate) const fn on_channel_change(state: &UpdateState, can_check: bool) -> O
 /// The channel was changed in Settings. Without this the page kept showing the old channel's
 /// answer ("up to date") until the next check, so switching seemed to do nothing.
 pub(crate) fn channel_changed(channel: Channel, cx: &mut App) {
+    if !crate::update_quiet::pilot_allows(cx) {
+        return;
+    }
     let auto = crate::settings::SettingsStore::global(cx)
         .read(cx)
         .settings
@@ -1858,6 +1912,9 @@ pub(crate) fn channel_changed(channel: Channel, cx: &mut App) {
 /// away (not at the next hourly round), so the card shows what there is: found, then
 /// downloading in the background.
 pub(crate) fn auto_changed(cx: &mut App) {
+    if !crate::update_quiet::pilot_allows(cx) {
+        return;
+    }
     let settings = crate::settings::SettingsStore::global(cx)
         .read(cx)
         .settings
@@ -1890,6 +1947,9 @@ const CHECK_EVERY_SECS: u64 = 50 * 60;
 /// Automatic check after startup and on the hourly timer: when enabled and at least
 /// [`CHECK_EVERY_SECS`] since the last check.
 pub(crate) fn auto_check(cx: &mut App) {
+    if !crate::update_quiet::pilot_allows(cx) {
+        return;
+    }
     landed_while_resident(cx);
     let settings = crate::settings::SettingsStore::global(cx)
         .read(cx)
@@ -1916,6 +1976,9 @@ pub(crate) fn auto_check(cx: &mut App) {
 /// (`platform::sys::replaced_program`, one link read), and only then is the new program asked its
 /// version, on a thread of its own.
 pub(crate) fn landed_while_resident(cx: &mut App) {
+    if !crate::update_quiet::pilot_allows(cx) {
+        return;
+    }
     use std::sync::atomic::{AtomicU64, Ordering};
     static LAST_LOOK: AtomicU64 = AtomicU64::new(0);
     if package_manager().is_none() || matches!(UpdateState::get(cx), UpdateState::Ready(..)) {
@@ -1990,6 +2053,44 @@ fn unix_now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fork_pilot_rejects_real_update_operations_before_io() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("not-created");
+        let cached = temp.path().join("arke-99.0.0-setup.exe");
+        std::fs::write(&cached, b"synthetic cached installer").unwrap();
+        let release = Release {
+            version: "99.0.0".into(),
+            exe_url: "https://invalid.invalid/no-network".into(),
+            exe_name: "arke-99.0.0-setup.exe".into(),
+            size: 0,
+            sha_url: None,
+            sig_url: String::new(),
+            notes: String::new(),
+            page: String::new(),
+        };
+        assert!(matches!(
+            check(Channel::Stable),
+            Err(UpdateError::ForkDisabled)
+        ));
+        assert!(matches!(
+            signed_text(&release.exe_url, "notes", "99.0.0"),
+            Err(UpdateError::ForkDisabled)
+        ));
+        assert!(matches!(
+            download_to(&target, &release, &mut |_, _| panic!("download started")),
+            Err(UpdateError::ForkDisabled)
+        ));
+        assert!(!target.exists(), "must reject before creating a directory");
+        assert!(matches!(install(&cached), Err(UpdateError::ForkDisabled)));
+        assert!(matches!(put_in(&cached), Err(UpdateError::ForkDisabled)));
+        assert_eq!(
+            std::fs::read(&cached).unwrap(),
+            b"synthetic cached installer"
+        );
+        assert!(clean_up_old().is_none());
+    }
 
     /// The hourly timer checks on every tick, even one a little early, and never twice in a row
     /// right after a check (a restart soon after starting doesn't ask GitHub again).

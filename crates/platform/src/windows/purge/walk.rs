@@ -127,6 +127,10 @@ enum Who {
 /// Removes the folder `path` (not a link) and everything in it. What couldn't be removed goes to
 /// `failed`, by path. Returns true if cancelled. `across`: folders side by side. `pace` carries
 /// how many threads may work from one folder of the operation to the next.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "One walk shares its existing state and optional permanent-delete cancellation registration"
+)]
 pub(super) fn remove_folder(
     path: &Path,
     readonly: bool,
@@ -134,6 +138,7 @@ pub(super) fn remove_folder(
     progress: &OpProgress,
     patience: &Patience,
     pace: &Pace,
+    io: Option<&crate::windows::stuck_io::IoThreads>,
     failed: &mut Vec<(PathBuf, io::Error)>,
 ) -> bool {
     let allowed = pace.0.lock().allowed.max(1);
@@ -162,6 +167,9 @@ pub(super) fn remove_folder(
         std::thread::scope(|scope| {
             for _ in 1..walk.most {
                 scope.spawn(|| {
+                    // A permanent-delete helper can be blocked in the same Windows I/O as
+                    // the caller. Register before doing any work so Cancel reaches it too.
+                    let _entered = io.and_then(crate::windows::stuck_io::IoThreads::enter);
                     let _helper = Background::begin();
                     walk.work(Who::Helper)
                 });
@@ -181,7 +189,8 @@ impl Walk<'_> {
     /// there is now enough to share.
     fn work(&self, who: Who) -> bool {
         let mut seen = 0;
-        while let Some(task) = self.next(who) {
+        while !self.cancelled() {
+            let Some(task) = self.next(who) else { break };
             seen += match task {
                 Task::Folder(node) => self.empty(node),
                 Task::Files(node, files) => {
@@ -210,7 +219,9 @@ impl Walk<'_> {
     fn next(&self, who: Who) -> Option<Task> {
         let mut queue = self.queue.lock();
         loop {
-            if queue.cancelled {
+            if queue.cancelled || self.progress.cancel.load(Ordering::Relaxed) {
+                queue.cancelled = true;
+                self.changed.notify_all();
                 return None;
             }
             let task = if queue.active >= queue.allowed {
@@ -240,6 +251,7 @@ impl Walk<'_> {
         let cancelled = self.progress.cancel.load(Ordering::Relaxed);
         if cancelled {
             self.queue.lock().cancelled = true;
+            self.changed.notify_all();
         }
         cancelled
     }
@@ -267,6 +279,9 @@ impl Walk<'_> {
                 return 0;
             }
         };
+        if self.cancelled() {
+            return 0;
+        }
         let count = children.len();
         // Each child is one more item to remove: the total grows as folders are listed, so the
         // progress moves all the way through a big item.
@@ -317,6 +332,9 @@ impl Walk<'_> {
                 self.report(child.path.clone(), e);
                 failed = true;
             }
+            if self.cancelled() {
+                break;
+            }
         }
         failed
     }
@@ -326,6 +344,9 @@ impl Walk<'_> {
     /// on.
     fn done(&self, mut node: usize, mut failed: bool) {
         loop {
+            if self.cancelled() {
+                return;
+            }
             let mut queue = self.queue.lock();
             if queue.cancelled {
                 return;
@@ -356,6 +377,9 @@ impl Walk<'_> {
             {
                 self.report(path, e);
                 failed = true;
+            }
+            if self.cancelled() {
+                return;
             }
             let Some(up) = parent else { return };
             node = up;

@@ -16,6 +16,7 @@ concurrency:
 
 env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
   CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld
   ARKE_CHANNEL: dev
   ARKE_RELEASES_REPO: ""
@@ -54,6 +55,7 @@ jobs:
             "Runner: $env:RUNNER_OS $env:RUNNER_ARCH"
             "Target: x86_64-pc-windows-msvc"
             "Profile: dev, line-tables-only"
+            "Nextest config SHA256: $((Get-FileHash .config/nextest.toml -Algorithm SHA256).Hash)"
             "ARKE_CHANNEL: dev; update repository disabled"
             "Cargo.lock SHA256: $((Get-FileHash Cargo.lock -Algorithm SHA256).Hash)"
           ) | Set-Content ci-evidence/provenance.txt
@@ -66,10 +68,30 @@ jobs:
           if ($code -ne 0) { throw "Rust toolchain install failed ($code)" }
           $rust = rustc +1.100.0 --version --verbose
           if ($LASTEXITCODE -ne 0 -or $rust[0] -notmatch '^rustc 1\.100\.0 ') { throw "Rust version mismatch" }
+          if (($rust -join "`n") -notmatch '(?m)^host: x86_64-pc-windows-msvc$') { throw "Rust host mismatch" }
           $cargo = cargo +1.100.0 --version
           if ($LASTEXITCODE -ne 0 -or $cargo -notmatch '^cargo 1\.100\.0 ') { throw "Cargo version mismatch" }
           $rust | Add-Content ci-evidence/provenance.txt
           $cargo | Add-Content ci-evidence/provenance.txt
+
+      - name: Install hash-pinned official nextest Windows x64 release
+        run: |
+          $url = 'https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-x86_64-pc-windows-msvc.zip'
+          $expected = '5e12f72b603894c6e0a2b2b8c4421e1a3009633ff6ef49be8c85be61f43a9e83'
+          $archive = Join-Path $env:RUNNER_TEMP 'athena-cargo-nextest-0.9.154.zip'
+          $dest = Join-Path $env:RUNNER_TEMP 'athena-cargo-nextest-0.9.154'
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          $actual = (Get-FileHash $archive -Algorithm SHA256).Hash
+          if ($actual -ne $expected) { throw "Official nextest release archive hash mismatch" }
+          Expand-Archive -LiteralPath $archive -DestinationPath $dest
+          $exe = Join-Path $dest 'cargo-nextest.exe'
+          if (!(Test-Path $exe -PathType Leaf)) { throw "Expected nextest executable missing" }
+          $env:PATH = "$dest;$env:PATH"
+          $version = cargo +1.100.0 nextest --version
+          if ($LASTEXITCODE -ne 0 -or ($version -join ' ') -notmatch '^cargo-nextest 0\.9\.154(?: |$)') { throw "Nextest version mismatch" }
+          $dest | Add-Content $env:GITHUB_PATH
+          "Nextest release archive SHA256: $actual" | Add-Content ci-evidence/provenance.txt
+          $version | Add-Content ci-evidence/provenance.txt
 
       - name: Compile app and background indexer (not a release)
         run: |
@@ -87,12 +109,23 @@ jobs:
             "$($hash.Hash)  $bin" | Add-Content ci-evidence/binary-sha256.txt
           }
 
-      - name: Run ordinary workspace test suites (locked dependencies)
+      - name: Run upstream CI process-isolated workspace tests (locked dependencies)
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
-          cargo +1.100.0 test --locked --workspace --target x86_64-pc-windows-msvc --no-fail-fast 2>&1 | Tee-Object ci-evidence/test.log
+          cargo +1.100.0 nextest run --locked --workspace --profile ci 2>&1 | Tee-Object ci-evidence/test.log
           $code = $LASTEXITCODE
-          if ($code -ne 0) { throw "Workspace tests failed ($code)" }
+          if ($code -ne 0) { throw "Process-isolated workspace tests failed ($code)" }
+
+      - name: Preserve upstream nextest JUnit result if generated
+        if: always()
+        run: |
+          $paths = @('target/nextest/ci/junit.xml', 'target/x86_64-pc-windows-msvc/nextest/ci/junit.xml')
+          foreach ($p in $paths) {
+            if (Test-Path $p -PathType Leaf) {
+              Copy-Item -LiteralPath $p -Destination ci-evidence/junit.xml
+              break
+            }
+          }
 
       - name: Verify dependency lockfile unchanged
         if: always()
@@ -112,5 +145,6 @@ jobs:
             ci-evidence/build.log
             ci-evidence/binary-sha256.txt
             ci-evidence/test.log
+            ci-evidence/junit.xml
           if-no-files-found: error
           retention-days: 7

@@ -1213,6 +1213,17 @@ pub(crate) fn listed_name(path: &Path) -> Option<OsString> {
 
 /// Lists `dir` for a folder size walk (see [`crate::fs::Fs::scan_sizes`]).
 pub(crate) fn scan_sizes(dir: &Path, each: &mut dyn FnMut(SizeItem)) -> io::Result<()> {
+    scan_sizes_while(dir, &mut |item| {
+        each(item);
+        true
+    })
+}
+
+/// The bounded native folder-size probe; no additional FindNextFileW after false.
+pub(crate) fn scan_sizes_while(
+    dir: &Path,
+    each: &mut dyn FnMut(SizeItem) -> bool,
+) -> io::Result<()> {
     let mut pattern = wide(dir.join("*"));
     if pattern.len() > FIND_PATTERN_MAX + 1 {
         // Folders this deep are only reached by the `\\?\` form; without it everything below them
@@ -1233,7 +1244,9 @@ pub(crate) fn scan_sizes(dir: &Path, each: &mut dyn FnMut(SizeItem)) -> io::Resu
     }?;
     let find = Find(find);
     loop {
-        each(size_item(&data));
+        if !each(size_item(&data)) {
+            return Ok(());
+        }
         // SAFETY: valid find handle and output buffer.
         if let Err(err) = unsafe { FindNextFileW(find.0, &raw mut data) } {
             return if err.code() == ERROR_NO_MORE_FILES.to_hresult() {

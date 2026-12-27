@@ -18,7 +18,8 @@
 //! - Folders are listed once (large fetches) and their attributes used as listed, with no stat per
 //!   item; a folder is emptied bottom-up on up to 4 to 8 threads, as many as don't make each
 //!   removal slower, so the drive stays usable for other programs ([`walk`]).
-//! - Cancel is checked before each item; progress goes to `OpProgress`.
+//! - Cancel is checked before and after each item; permanent-delete I/O is interrupted when
+//!   Windows accepts cancellation, including worker threads; progress goes to `OpProgress`.
 //!
 //! Call from a background thread.
 
@@ -131,17 +132,32 @@ fn millis(d: std::time::Duration) -> u64 {
 }
 
 /// Deletes the trees at `paths`. Failures are reported as an error listing the items and why
-/// (with the programs holding in-use files); everything else is still deleted. Explorer windows
+/// (using the underlying OS error); everything else is still deleted. Explorer windows
 /// and the desktop are told which of `paths` are gone, also after a cancel
 /// ([`shell_notify`](crate::windows::shell_notify)).
 pub(crate) fn purge(paths: &[PathBuf], progress: &OpProgress) -> Result<OpOutcome, PlatformError> {
+    // #3011: like tracked copies, a permanent delete can be blocked inside a filesystem call
+    // by an AV/filter driver. Merely checking Cancel between files cannot interrupt that call.
+    let io = crate::windows::stuck_io::IoThreads::default();
+    let pace = walk::Pace::default();
+    crate::windows::stuck_io::watch(&progress.cancel, &io, || {
+        let _entered = io.enter();
+        purge_with(paths, progress, &pace, &io)
+    })
+}
+
+fn purge_with(
+    paths: &[PathBuf],
+    progress: &OpProgress,
+    pace: &walk::Pace,
+    io: &crate::windows::stuck_io::IoThreads,
+) -> Result<OpOutcome, PlatformError> {
     use crate::windows::shell_notify::{Change, Pending};
     progress.log.ran("purge");
     let mut failed: Vec<(PathBuf, io::Error)> = Vec::new();
     // Told once the walk is over, or cancelled.
     let mut gone = Pending::default();
     let patience = Patience::none();
-    let pace = walk::Pace::default();
     progress.set_work_total(paths.len() as u64, false);
     for (ix, path) in paths.iter().enumerate() {
         let failed_before = failed.len();
@@ -149,7 +165,8 @@ pub(crate) fn purge(paths: &[PathBuf], progress: &OpProgress) -> Result<OpOutcom
             &arke_core::path::verbatim(path),
             progress,
             &patience,
-            &pace,
+            pace,
+            Some(io),
             &mut failed,
         ) {
             Walked::Cancelled => return Ok(OpOutcome::Cancelled),
@@ -160,17 +177,22 @@ pub(crate) fn purge(paths: &[PathBuf], progress: &OpProgress) -> Result<OpOutcom
                 is_dir,
             }),
         }
+        if progress.cancel.load(Ordering::Relaxed) {
+            return Ok(OpOutcome::Cancelled);
+        }
         progress.settle_work((paths.len() - ix - 1) as u64);
     }
     drop(gone);
     if failed.is_empty() {
         return Ok(OpOutcome::Done);
     }
-    let mut failed: Vec<ItemFailure> = failed
+    let failed: Vec<ItemFailure> = failed
         .into_iter()
         .map(|(path, e)| ItemFailure::io(arke_core::path::unverbatim(&path), &e))
         .collect();
-    crate::windows::fileops::explain(&mut failed);
+    // Do not reopen failed paths through Restart Manager here. A locked/filter-blocked file
+    // can make that optional diagnostic wait a second time; report the actionable OS error
+    // immediately (including sharing/lock violations and write protection).
     Err(PlatformError::Items { failed })
 }
 
@@ -217,7 +239,7 @@ pub(crate) fn purge_bin(
         let data = arke_core::path::verbatim(&item.data);
         let done_before = progress.done.load(Ordering::Relaxed);
         let mut here: Vec<(PathBuf, io::Error)> = Vec::new();
-        let walked = remove_tree(&data, progress, &patience, &pace, &mut here);
+        let walked = remove_tree(&data, progress, &patience, &pace, None, &mut here);
         cancelled = walked == Walked::Cancelled;
         let mut here: Vec<ItemFailure> = here
             .into_iter()
@@ -484,6 +506,7 @@ fn remove_tree(
     progress: &OpProgress,
     patience: &Patience,
     pace: &walk::Pace,
+    io: Option<&crate::windows::stuck_io::IoThreads>,
     failed: &mut Vec<(PathBuf, io::Error)>,
 ) -> Walked {
     const FILE: Walked = Walked::Done { is_dir: false };
@@ -502,6 +525,9 @@ fn remove_tree(
             return FILE;
         }
     };
+    if progress.cancel.load(Ordering::Relaxed) {
+        return Walked::Cancelled;
+    }
     let readonly = meta.file_attributes() & FILE_ATTRIBUTE_READONLY != 0;
     if meta.file_type().is_symlink() {
         // Symlink, junction or mount point: remove the link only, never what it points to
@@ -527,7 +553,10 @@ fn remove_tree(
         return FILE;
     }
     let across = crate::windows::fast_copy::solid_state_at(path);
-    if walk::remove_folder(path, readonly, across, progress, patience, pace, failed) {
+    if progress.cancel.load(Ordering::Relaxed) {
+        return Walked::Cancelled;
+    }
+    if walk::remove_folder(path, readonly, across, progress, patience, pace, io, failed) {
         return Walked::Cancelled;
     }
     FOLDER
@@ -885,7 +914,13 @@ mod tests {
                 .unwrap()
         };
         let progress = OpProgress::default();
+        let before = crate::windows::fileops::explain_calls();
         let result = purge(&[sb.0.join("t")], &progress);
+        assert_eq!(
+            crate::windows::fileops::explain_calls(),
+            before,
+            "do not reopen a locked file to identify its owner"
+        );
         drop(handle);
         let error = result.unwrap_err();
         let PlatformError::Items { failed } = &error else {
@@ -1557,6 +1592,77 @@ mod tests {
             fs::read_dir(&dir).unwrap().count() as u64,
             FILES as u64 - done
         );
+    }
+
+    /// A cancellation that arrives during the very last child removal must still stop
+    /// the operation before it removes the now-empty parent. Previously the final child
+    /// left no next item on which to observe the cancellation.
+    #[test]
+    fn permanent_delete_cancel_after_final_child_keeps_parent() {
+        let sb = Sandbox::new("cancel-last-child");
+        let child = sb.file("folder/last.txt", "synthetic");
+        let parent = child.parent().unwrap();
+        let progress = OpProgress::default();
+        let guard = hook_removals(&progress, |p| p.request_cancel());
+        let result = purge(&[parent.to_path_buf()], &progress);
+        drop(guard);
+        assert_eq!(result.map_err(|e| e.to_string()), Ok(OpOutcome::Cancelled));
+        assert!(!child.exists(), "the in-flight removal completed");
+        assert!(
+            parent.exists(),
+            "must not start the parent removal after Cancel"
+        );
+        assert_eq!(progress.done.load(Ordering::Relaxed), 1);
+    }
+
+    /// #3011: a file-system driver may block a delete worker inside a synchronous call,
+    /// not just return a sharing violation promptly. Simulate that call using a pipe with
+    /// nobody writing, inside the real purge worker after its first removal. Cancel must
+    /// interrupt the read via the existing Windows stuck-I/O watcher. No more entries go.
+    #[test]
+    fn permanent_delete_cancel_interrupts_synchronous_io() {
+        use std::io::Read as _;
+        use std::sync::{Arc, mpsc};
+        use std::time::Duration;
+
+        let sb = Sandbox::new("blocked-io");
+        let dir = sb.0.join("three");
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            sb.file(&format!("three/{name}"), "synthetic");
+        }
+        let progress = Arc::new(OpProgress::default());
+        let (reader, writer) = std::io::pipe().unwrap();
+        let reader = parking_lot::Mutex::new(Some(reader));
+        let (entered_tx, entered_rx) = mpsc::sync_channel(1);
+        let (cut_tx, cut_rx) = mpsc::sync_channel(1);
+        let guard = hook_removals(&progress, move |_| {
+            if let Some(mut reader) = reader.lock().take() {
+                let _ = entered_tx.send(());
+                let cut = reader.read(&mut [0u8; 8]).is_err();
+                let _ = cut_tx.send(cut);
+            }
+        });
+        let seen = Arc::clone(&progress);
+        let tree = dir.clone();
+        let (result_tx, result_rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let _ = result_tx.send(purge(&[tree], &seen));
+        });
+
+        let entered = entered_rx.recv_timeout(Duration::from_secs(10));
+        progress.request_cancel();
+        let cut = cut_rx.recv_timeout(Duration::from_secs(5));
+        // Even on a regression, closing the synthetic pipe releases the blocked reader.
+        drop(writer);
+        let result = result_rx.recv_timeout(Duration::from_secs(10));
+        drop(guard);
+        let result = result.expect("purge did not return even after the synthetic pipe closed");
+        worker.join().unwrap();
+        entered.expect("purge did not enter the simulated blocked call");
+        assert!(cut.expect("Cancel did not interrupt the blocked I/O"));
+        assert_eq!(result.map_err(|e| e.to_string()), Ok(OpOutcome::Cancelled));
+        assert_eq!(progress.done.load(Ordering::Relaxed), 1);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
     }
 
     /// Names with unpaired surrogates (legal on NTFS, lossy in a listing) are still deleted.

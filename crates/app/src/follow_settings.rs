@@ -231,6 +231,11 @@ pub(crate) fn follow_takeover_setting(
     services: &Services,
     cx: &mut App,
 ) {
+    // The first Windows pilot leaves explicit Explorer windows and Win+E to Windows.
+    if cfg!(all(windows, not(test))) {
+        return;
+    }
+
     let (tx, rx) = flume::unbounded::<platform::takeover::OpenRequest>();
     let services = services.clone();
     cx.spawn(async move |cx| {
@@ -274,6 +279,11 @@ pub(crate) fn follow_win_e_hook(
     services: &Services,
     cx: &mut App,
 ) {
+    // The first Windows pilot leaves explicit Explorer windows and Win+E to Windows.
+    if cfg!(all(windows, not(test))) {
+        return;
+    }
+
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     // `ARKE_WIN_E_HOOK` acts as if Windows sent Win+E straight to File Explorer, so the hook can be

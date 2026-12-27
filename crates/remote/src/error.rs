@@ -97,6 +97,9 @@ pub enum RemoteError {
     /// another way.
     #[error("{}", t!("remote.unsupported"))]
     Unsupported,
+    /// A device cannot safely stage, swap and remove the old destination.
+    #[error("{}", t!("remote.unsafe_replace"))]
+    UnsafeReplace,
     /// Not enough free space on the device.
     #[error("{}", t!("remote.no_space"))]
     NoSpace,
@@ -167,7 +170,7 @@ impl RemoteError {
             | Self::LoginFailed
             | Self::Locked => io::ErrorKind::PermissionDenied,
             Self::ReadOnly => io::ErrorKind::ReadOnlyFilesystem,
-            Self::Unsupported => io::ErrorKind::Unsupported,
+            Self::Unsupported | Self::UnsafeReplace => io::ErrorKind::Unsupported,
             Self::NoSpace => io::ErrorKind::StorageFull,
             Self::Exists => io::ErrorKind::AlreadyExists,
             Self::Timeout | Self::DeviceSilent => io::ErrorKind::TimedOut,

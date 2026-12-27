@@ -657,6 +657,31 @@ impl Remotes {
         modified: Option<SystemTime>,
         sink: &dyn TransferSink,
     ) -> RemoteResult<()> {
+        self.download_file_inner(url, dest, modified, None, sink)
+    }
+
+    /// Like [`Self::download_file`], but requires an exact size before replacing an existing
+    /// destination. Used when moving files off a phone: a short or transformed read must not
+    /// replace the old local file or allow the original on the phone to be deleted (#2684).
+    pub fn download_file_checked(
+        &self,
+        url: &RemoteUrl,
+        dest: &Path,
+        modified: Option<SystemTime>,
+        size: u64,
+        sink: &dyn TransferSink,
+    ) -> RemoteResult<()> {
+        self.download_file_inner(url, dest, modified, Some(size), sink)
+    }
+
+    fn download_file_inner(
+        &self,
+        url: &RemoteUrl,
+        dest: &Path,
+        modified: Option<SystemTime>,
+        size: Option<u64>,
+        sink: &dyn TransferSink,
+    ) -> RemoteResult<()> {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let new = |path: &Path| {
             std::fs::File::options()
@@ -673,7 +698,15 @@ impl Remotes {
             }
             Err(e) => return Err(e.into()),
         };
-        let result = self.download_to(url, &mut out, sink);
+        let result = self.download_to(url, &mut out, sink).and_then(|()| {
+            if let Some(size) = size
+                && out.metadata()?.len() != size
+            {
+                return Err(RemoteError::Incomplete);
+            }
+            Ok(())
+        });
+        // The size is checked on the newly written file before it can replace the destination.
         // Once it is all written, while it is still open. A drive that can't take the date
         // (FAT begins in 1980) keeps the file all the same.
         if result.is_ok()

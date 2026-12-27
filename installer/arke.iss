@@ -77,7 +77,6 @@ DefaultDirName={autopf}\Arke
 DisableProgramGroupPage=yes
 DisableReadyPage=yes
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed={#ArchAllowed}
 ArchitecturesInstallIn64BitMode={#ArchAllowed}
 MinVersion=10.0.17763
@@ -345,6 +344,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "arke.exe.new"; Flags: ignoreversion; AfterInstall: PutNewIn
+Source: "..\tools\explorer-recovery\Restore-Explorer.ps1"; DestDir: "{app}"; Flags: ignoreversion
 
 [UninstallDelete]
 ; Setup only knows arke.exe.new.
@@ -359,16 +359,8 @@ Type: files; Name: "{app}\arke.exe.kept*"
 Name: "{autoprograms}\Arke"; Filename: "{app}\arke.exe"; AppUserModelID: "Koimsurai.Arke"; Check: IsFirstInstall
 Name: "{autodesktop}\Arke"; Filename: "{app}\arke.exe"; AppUserModelID: "Koimsurai.Arke"; Tasks: desktopicon; Check: IsFirstInstall
 
-[Registry]
-; All users only (#451): "Open folders in Arke" points folders at Arke's COM class from HKCU, but a
-; program running as administrator doesn't read per-user COM classes, so it got "Class not
-; registered". The class in HKLM lets it reach Arke; RunAs "Interactive User" makes COM start
-; arke.exe as the signed-in user, never as administrator. On its own (the setting off) nothing uses
-; it. Uninstalling deletes both keys.
-Root: HKLM; Subkey: "Software\Classes\CLSID\{{8F3B6C21-4E7A-4D2B-9C5E-A1D04F7E3340}"; ValueType: string; ValueName: ""; ValueData: "Arke"; Flags: uninsdeletekey; Check: IsAdminInstallMode
-Root: HKLM; Subkey: "Software\Classes\CLSID\{{8F3B6C21-4E7A-4D2B-9C5E-A1D04F7E3340}"; ValueType: string; ValueName: "AppID"; ValueData: "{{8F3B6C21-4E7A-4D2B-9C5E-A1D04F7E3340}"; Check: IsAdminInstallMode
-Root: HKLM; Subkey: "Software\Classes\CLSID\{{8F3B6C21-4E7A-4D2B-9C5E-A1D04F7E3340}\LocalServer32"; ValueType: string; ValueName: ""; ValueData: """{app}\arke.exe"""; Check: IsAdminInstallMode
-Root: HKLM; Subkey: "Software\Classes\AppID\{{8F3B6C21-4E7A-4D2B-9C5E-A1D04F7E3340}"; ValueType: string; ValueName: "RunAs"; ValueData: "Interactive User"; Flags: uninsdeletekey; Check: IsAdminInstallMode
+; Machine COM registration intentionally disabled during first pilot. No HKLM COM
+; writes or recursive uninstaller registry deletion flags.
 
 [Run]
 ; Each Arke started here says so (`--from-setup`, and 0 in `--after-update 0`): it starts itself
@@ -472,78 +464,76 @@ begin
   Result := FileExists(Exe) or (FileExists(Kept) and RenamePatiently(Kept, Exe));
 end;
 
-{ Deletes `Key`\command when it starts this program file, and the keys above it once they are
-  empty (an empty one hides Windows' own), up to but not including `Top`. }
-function HandBack(Key, Top: String): Boolean;
+{ Exact per-user recovery only. The retained helper/snapshot outside Arke's settings
+  survive uninstall and executable failure. Missing legacy baselines are not invented. }
+function OwnedFolderCommand(Key: String): Boolean;
 var
-  Command: String;
+  Command, Delegate: String;
 begin
-  Result := False;
-  if not RegQueryStringValue(HKCU, Key + '\command', '', Command) then
-    Exit;
-  if Pos(Lowercase('"' + Exe + '"'), Lowercase(Command)) <> 1 then
-    Exit;
-  Result := True;
-  RegDeleteKeyIncludingSubkeys(HKCU, Key + '\command');
-  while (CompareText(Key, Top) <> 0) and RegDeleteKeyIfEmpty(HKCU, Key) do
-    Key := ExtractFileDir(Key);
-  Log('Handed back to File Explorer: ' + Key);
+  Result := (RegQueryStringValue(HKCU, Key + '\command', '', Command) and
+    (Pos(Lowercase('"' + Exe + '"'), Lowercase(Command)) = 1)) or
+    (RegQueryStringValue(HKCU, Key + '\command', 'DelegateExecute', Delegate) and
+    (CompareText(Delegate, '{8F3B6C21-4E7A-4D2B-9C5E-A1D04F7E3340}') = 0));
 end;
 
-{ Removes the copy of Windows' "Open in new window" that Arke gives a place Win+E opens
-  (home_specs in crates/core/src/folder_handler.rs), when it is still exactly that. Anything else
-  in the key leaves all of it: it runs File Explorer as it is, and a key with no command would not
-  (#2539). }
-procedure HandBackHome(Clsid: String);
+function HandFoldersBack: Boolean;
 var
-  Key, Text: String;
-  Flags: Cardinal;
-  Values, Keys: TArrayOfString;
+  Dir, Snapshot, Helper, PackagedHelper, PS, Args: String;
+  Code: Integer;
 begin
-  Key := 'Software\Classes\CLSID\' + Clsid + '\shell\opennewwindow';
-  if not RegGetValueNames(HKCU, Key, Values) or (GetArrayLength(Values) <> 3) then
+  Dir := ExpandConstant('{userappdata}\ArkeExplorerRecovery');
+  Snapshot := Dir + '\explorer-user.json';
+  Helper := Dir + '\Restore-Explorer.ps1';
+  if not FileExists(Snapshot) then
+  begin
+    Result := not (OwnedFolderCommand('Software\Classes\Folder\shell\open') or
+      OwnedFolderCommand('Software\Classes\Folder\shell\explore') or
+      OwnedFolderCommand('Software\Classes\Folder\shell\opennewwindow') or
+      OwnedFolderCommand('Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow'));
+    if not Result then
+      Log('Explorer recovery blocked: original snapshot missing. No registry changes.');
     Exit;
-  if not RegGetSubkeyNames(HKCU, Key, Keys) or (GetArrayLength(Keys) <> 1) then
+  end;
+  { Never execute a user-writable recovery helper as administrator. If an existing
+    elevated installation needs recovery, stop and use the original-user session. }
+  if IsAdminInstallMode then
+  begin
+    Result := False;
     Exit;
-  if not RegQueryDWordValue(HKCU, Key, 'LaunchExplorerFlags', Flags) or (Flags <> 1) then
+  end;
+  PackagedHelper := ExpandConstant('{app}\Restore-Explorer.ps1');
+  if not FileExists(Helper) or not FileExists(PackagedHelper) or
+    (GetSHA256OfFile(Helper) <> GetSHA256OfFile(PackagedHelper)) then
+  begin
+    Result := False;
     Exit;
-  if not RegQueryStringValue(HKCU, Key, 'OnlyInBrowserWindow', Text) or (Text <> '') then
-    Exit;
-  if not RegQueryStringValue(HKCU, Key, 'MultiSelectModel', Text) or (Text <> 'Document') then
-    Exit;
-  if not RegGetValueNames(HKCU, Key + '\command', Values) or (GetArrayLength(Values) <> 1) then
-    Exit;
-  if not RegGetSubkeyNames(HKCU, Key + '\command', Keys) or (GetArrayLength(Keys) <> 0) then
-    Exit;
-  if not RegQueryStringValue(HKCU, Key + '\command', 'DelegateExecute', Text)
-    or (CompareText(Text, '{11dbb47c-a525-400b-9e80-a54615a090c0}') <> 0) then
-    Exit;
-  RegDeleteKeyIncludingSubkeys(HKCU, Key);
-  repeat
-    Key := ExtractFileDir(Key);
-  until (CompareText(Key, 'Software\Classes\CLSID') = 0) or not RegDeleteKeyIfEmpty(HKCU, Key);
+  end;
+  PS := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
+  Args := '-NoProfile -NonInteractive -File "' + Helper +
+    '" -Action Restore -Scope User -SnapshotPath "' + Snapshot + '" -ExePath "' + Exe + '"';
+  Result := FileExists(Helper) and Exec(PS, Args, '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+  if not Result then
+    Log('Explorer recovery incomplete; retain original snapshot and installed executable.');
 end;
 
-{ No Arke is left to open folders with: File Explorer opens them again, and Win+E. What
-  `arke --restore-explorer` does, for when there is no program to run
-  (crates/core/src/folder_handler.rs). The setting and Arke's own record of what was there before
-  stay, so an Arke installed later takes folders over again. }
-procedure HandFoldersBack;
+{ Uninstall must not proceed past preflight if exact restore fails, even when Arke.exe
+  cannot start. This does not create a baseline retroactively or delete registry trees. }
+function InitializeUninstall: Boolean;
 var
-  Opened, NewWindow: Boolean;
+  Code: Integer;
 begin
-  Opened := HandBack('Software\Classes\Folder\shell\open', 'Software\Classes\Folder');
-  HandBack('Software\Classes\Folder\shell\explore', 'Software\Classes\Folder');
-  NewWindow := HandBack('Software\Classes\Folder\shell\opennewwindow', 'Software\Classes\Folder');
-  HandBack('Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow',
-    'Software\Classes\CLSID');
-  { These name no program: only beside verbs that were this install's, as another install may
-    still want them. }
-  if not (Opened or NewWindow) then
-    Exit;
-  HandBackHome('{679f85cb-0220-4080-b29b-5540cc05aab6}');
-  HandBackHome('{f874310e-b6b7-47dc-bc84-b9e6b38f5903}');
-  HandBackHome('{20D04FE0-3AEA-1069-A2D8-08002B30309D}');
+  Exe := ExpandConstant('{app}\arke.exe');
+  if not UninstallSilent and FileExists(ExpandConstant('{userappdata}\ArkeExplorerRecovery\explorer-user.json')) then
+    if MsgBox('Restore the original Explorer integration before uninstalling Arke?', mbConfirmation, MB_YESNO) <> IDYES then
+    begin
+      Result := False;
+      Exit;
+    end;
+  if FileExists(Exe) then
+    Exec(Exe, '--quit', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Result := HandFoldersBack;
+  if not Result then
+    MsgBox('Explorer recovery is incomplete. The original snapshot and Arke installation have been retained. Review the recovery utility before uninstalling.', mbError, MB_OK);
 end;
 
 { Ask a running Arke to quit. Nothing happens when none is running. }
@@ -613,7 +603,10 @@ begin
   if Back and (KeptVersion <> '') then
     RegWriteStringValue(HKA, UninstallKey, 'DisplayVersion', KeptVersion);
   if not Back then
-    HandFoldersBack
+  begin
+    if not HandFoldersBack then
+      Log('Independent Explorer recovery requires review; no registry deletion attempted.');
+  end
   else if not StartedByRun and WizardSilent and HasParam('/LAUNCH') then
   begin
     Arguments := '--after-update 0';
@@ -672,7 +665,12 @@ begin
     Params := '--uninstall --quiet';
     if KeepSettings then
       Params := Params + ' --keep-settings';
-    Exec(ExpandConstant('{app}\arke.exe'), Params, '', SW_HIDE, ewWaitUntilTerminated, Code);
+    if FileExists(ExpandConstant('{app}\arke.exe')) and
+      (not Exec(ExpandConstant('{app}\arke.exe'), Params, '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0)) then
+    begin
+      MsgBox('Arke uninstall did not finish safely. Recovery files and the executable must be retained.', mbError, MB_OK);
+      Abort;
+    end;
     { Arke has quit, but Windows may hold its exe a moment longer: wait until it can go. }
     for I := 1 to 30 do
     begin
@@ -687,7 +685,7 @@ begin
   if CurUninstallStep = usPostUninstall then
   begin
     Exe := ExpandConstant('{app}\arke.exe');
-    if not FileExists(Exe) then
-      HandFoldersBack;
+    if not FileExists(Exe) and not HandFoldersBack then
+      Log('Explorer recovery still requires review.');
   end;
 end;

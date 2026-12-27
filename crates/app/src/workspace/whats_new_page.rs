@@ -379,6 +379,9 @@ impl WhatsNewPage {
 
     /// Download, progress or restart for an update that isn't installed yet.
     fn update_action(&self, cx: &App) -> Option<AnyElement> {
+        if !crate::update_quiet::pilot_allows(cx) {
+            return None;
+        }
         let Mode::Available(release) = &self.mode else {
             return None;
         };

@@ -35,6 +35,7 @@ pub(crate) const UNREGISTER_ARG: &str = "--unregister-elevated";
 const REFUSED: u8 = 2;
 /// The elevated run's exit code when a registry call failed.
 const FAILED: u8 = 1;
+const PILOT_MACHINE_COM_ENABLED: bool = false;
 
 /// The machine-wide class as this Arke sees it, and changing it with approval. Tests use a fake.
 pub(crate) trait MachineClass: Send + Sync {
@@ -53,10 +54,6 @@ pub(crate) struct SystemMachine {
 }
 
 impl SystemMachine {
-    pub(crate) const fn new(exe: PathBuf) -> Self {
-        Self { exe: Some(exe) }
-    }
-
     /// For this exe, wherever it is now.
     pub(crate) const fn this_exe() -> Self {
         Self { exe: None }
@@ -77,6 +74,10 @@ impl MachineClass for SystemMachine {
     }
 
     fn change(&self, register: bool) -> bool {
+        if !PILOT_MACHINE_COM_ENABLED {
+            log::warn!("machine COM integration disabled during the first pilot");
+            return false;
+        }
         let flag = if register {
             REGISTER_ARG
         } else {
@@ -225,12 +226,6 @@ pub(crate) fn set_for_test(status: Status, cx: &mut App) -> flume::Receiver<Job>
     queue
 }
 
-/// Removing Arke: removes what Arke registered machine-wide for `exe` (one approval prompt when
-/// there is something). Declined, it stays (see the module's notes). Blocking.
-pub(crate) fn remove_for_uninstall(exe: &Path) {
-    let _ = run_job(&SystemMachine::new(exe.to_path_buf()), Job::Unregister);
-}
-
 /// What the elevated run is to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Elevated {
@@ -312,6 +307,9 @@ pub(crate) fn run_cli(args: &[String]) -> Option<std::process::ExitCode> {
     let flag = args.get(1)?;
     if flag != REGISTER_ARG && flag != UNREGISTER_ARG {
         return None;
+    }
+    if !PILOT_MACHINE_COM_ENABLED {
+        return Some(std::process::ExitCode::from(REFUSED));
     }
     let code = match std::env::current_exe() {
         Ok(own) => match parse(args, &own, crate::paths::is_portable()) {

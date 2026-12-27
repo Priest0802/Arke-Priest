@@ -1667,7 +1667,7 @@ impl Default for Settings {
             shortcuts: std::collections::BTreeMap::new(),
             recent_commands: Vec::new(),
             update_channel_choice: None,
-            update_auto: true,
+            update_auto: false, // Fork pilot: updates disabled regardless of saved preference.
             update_checked: None,
             update_dismissed: None,
             update_route: String::new(),
@@ -2648,6 +2648,9 @@ pub(crate) fn turn_off_takeover(path: &Path) -> bool {
 /// file before anything else starts (the folder handler deciding where Home goes). Off when the
 /// file is missing or unreadable; nothing is written.
 pub(crate) fn home_opens_arke() -> bool {
+    if cfg!(all(windows, not(test))) {
+        return false;
+    }
     file_switch("win_e_opens_arke")
 }
 

@@ -155,6 +155,31 @@ pub(crate) fn host(cx: &App) -> Arc<dyn Host> {
 #[cfg(test)]
 pub(crate) fn set_host_for_test(host: Arc<dyn Host>, cx: &mut App) {
     cx.set_global(HostGlobal(host));
+    // Preserve upstream auto-enabled test fixtures only for the injected fake host.
+    crate::settings::SettingsStore::global(cx).update(cx, |s, cx| {
+        s.update(|st| st.update_auto = true, cx);
+    });
+}
+
+/// The production pilot never enables the upstream updater. Unit tests with a fake host
+/// (or an explicitly simulated UI state) may still exercise upstream state-machine behavior.
+pub(crate) fn pilot_allows(cx: &App) -> bool {
+    #[cfg(test)]
+    if cx.try_global::<HostGlobal>().is_some() || cx.try_global::<SimulatedUi>().is_some() {
+        return true;
+    }
+    let _ = cx;
+    update::FORK_UPDATES_ENABLED
+}
+
+#[cfg(test)]
+struct SimulatedUi;
+#[cfg(test)]
+impl Global for SimulatedUi {}
+
+#[cfg(test)]
+pub(crate) fn allow_simulated_ui_for_test(cx: &mut App) {
+    cx.set_global(SimulatedUi);
 }
 
 // ───────────────────────── State ─────────────────────────
@@ -229,10 +254,11 @@ pub(crate) fn mark_resident(resident: bool, background: bool) {
 
 /// Automatic updates are on and this copy can update itself.
 fn enabled(cx: &mut App) -> bool {
-    crate::settings::SettingsStore::global(cx)
-        .read(cx)
-        .settings
-        .update_auto
+    pilot_allows(cx)
+        && crate::settings::SettingsStore::global(cx)
+            .read(cx)
+            .settings
+            .update_auto
         && host(cx).can_update()
 }
 
@@ -291,6 +317,9 @@ fn visible_on(release: &Release, channel: Channel) -> bool {
 /// The check found `release`: download it in the background, or offer it by hand as before when
 /// automatic updates are off.
 pub(crate) fn found(release: Release, cx: &mut App) {
+    if !pilot_allows(cx) {
+        return;
+    }
     if !enabled(cx) {
         UpdateState::set(cx, UpdateState::Available(release));
         return;
@@ -319,6 +348,9 @@ pub(crate) fn found(release: Release, cx: &mut App) {
 }
 
 fn start(release: Release, retry: bool, cx: &mut App) {
+    if !pilot_allows(cx) {
+        return;
+    }
     let host = host(cx);
     let stop = Arc::new(AtomicBool::new(false));
     let q = state(cx);
@@ -456,6 +488,9 @@ pub(crate) fn show_ready(cx: &mut App) -> bool {
 
 /// The hourly check: an update found on a metered connection downloads once it isn't.
 pub(crate) fn resume(cx: &mut App) {
+    if !pilot_allows(cx) {
+        return;
+    }
     if !enabled(cx) {
         return;
     }
@@ -519,6 +554,9 @@ pub(crate) fn channel_changed(channel: Channel, cx: &mut App) -> bool {
 /// down, or the installer needed a start of its own). It waits for the next restart again, unless
 /// automatic updates were turned off or the channel no longer offers it.
 pub(crate) fn restore(file: PathBuf, cx: &mut App) {
+    if !pilot_allows(cx) {
+        return;
+    }
     let host = host(cx);
     let name = file
         .file_name()
@@ -625,6 +663,10 @@ fn to_apply(cx: &App) -> Option<PathBuf> {
 /// Arke is quitting (on every quit, also when Windows shuts down): put a downloaded update in
 /// place so the next start is the new version.
 pub(crate) fn on_quit(cx: &mut App) {
+    if !pilot_allows(cx) {
+        QUIT_REASON.store(0, Ordering::Relaxed);
+        return;
+    }
     // One going in by itself this very moment: it is told to stop, and Arke waits for that. Ending
     // with the process instead could leave the program half swapped.
     if let Some(applying) = state(cx).applying.take() {
@@ -680,6 +722,9 @@ pub(crate) fn on_quit(cx: &mut App) {
 /// were open. While file operations run it waits for them. An installer for a folder that can't be
 /// written without approval runs as administrator instead (`update::update_as_admin`, #2165).
 pub(crate) fn restart_now(cx: &mut App) {
+    if !pilot_allows(cx) {
+        return;
+    }
     if let Some((_, file)) = cx.try_global::<Quiet>().and_then(|q| q.ready.clone())
         && update::needs_admin(&file, cx)
     {
@@ -692,6 +737,9 @@ pub(crate) fn restart_now(cx: &mut App) {
 /// Runs `restart` now, or once the running file operations are done, and the update that was
 /// going in by itself has stopped. Only the first one asked for meanwhile runs.
 pub(crate) fn restart_when_done(restart: impl Fn(&mut App) + 'static, cx: &mut App) {
+    if !pilot_allows(cx) {
+        return;
+    }
     if !ops_running(cx) && !applying(cx) {
         restart(cx);
         return;
@@ -725,6 +773,9 @@ pub(crate) fn restart_when_done(restart: impl Fn(&mut App) + 'static, cx: &mut A
 
 /// Puts the update in now and starts it with the tabs that were open.
 fn apply_with_window(cx: &mut App) {
+    if !pilot_allows(cx) {
+        return;
+    }
     let Some((_, file)) = cx.try_global::<Quiet>().and_then(|q| q.ready.clone()) else {
         return;
     };
@@ -754,6 +805,9 @@ fn apply_with_window(cx: &mut App) {
 /// window. Checking, copying and starting it happen on a background thread, so a window asked for
 /// meanwhile opens at once; the update then stops and waits again.
 fn apply_in_background(cx: &mut App) {
+    if !pilot_allows(cx) {
+        return;
+    }
     let Some((_, file)) = cx.try_global::<Quiet>().and_then(|q| q.ready.clone()) else {
         return;
     };
@@ -866,6 +920,9 @@ pub(crate) fn apply_when_idle(cx: &mut App) -> bool {
 /// The last window closed: the update goes in [`AFTER_LAST_WINDOW`] later if no window opened
 /// (and closed again) in between and no file operation runs then.
 pub(crate) fn last_window_closed(cx: &mut App) {
+    if !pilot_allows(cx) {
+        return;
+    }
     if !ready_quietly(cx) {
         return;
     }
@@ -952,10 +1009,16 @@ impl Host for RealHost {
     }
 
     fn can_update(&self) -> bool {
-        !build_info::RELEASES_REPO.is_empty() && update::package_manager().is_none()
+        update::FORK_UPDATES_ENABLED
+            && !build_info::RELEASES_REPO.is_empty()
+            && update::package_manager().is_none()
     }
 
     fn download(&self, release: Release, stop: Arc<AtomicBool>, tx: flume::Sender<Report>) {
+        if let Err(err) = update::require_fork_updates() {
+            let _ = tx.send(Report::Done(Err(err)));
+            return;
+        }
         crate::explorer::spawn_thread("update-background", move || {
             background_priority();
             if metered() {
@@ -1013,6 +1076,7 @@ impl Host for RealHost {
     }
 
     fn apply(&self, file: &Path, launch: Launch) -> Result<Applied, UpdateError> {
+        update::require_fork_updates()?;
         if update::is_setup(file) {
             let checked = update::check_download(file)?;
             if interrupted(launch) {
@@ -1058,6 +1122,9 @@ impl Host for RealHost {
     }
 
     fn apply_as_admin(&self, file: &Path) -> AsAdmin {
+        if let Err(err) = update::require_fork_updates() {
+            return AsAdmin::NotInstalled(err.to_string());
+        }
         let checked = match update::check_download(file) {
             Ok(checked) => checked,
             Err(err) => return AsAdmin::NotInstalled(err.to_string()),
