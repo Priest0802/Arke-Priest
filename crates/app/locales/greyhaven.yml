@@ -1,0 +1,36 @@
+settings.greyhaven:
+  en: Greyhaven appearance
+  zh-TW: Greyhaven 外觀
+  zh-CN: Greyhaven 外观
+  de: Greyhaven-Design
+  es: Apariencia Greyhaven
+  pt-BR: Aparência Greyhaven
+  ja: Greyhaven の外観
+  ru: Оформление Greyhaven
+  fr: Apparence Greyhaven
+  ko: Greyhaven 모양
+  th: รูปลักษณ์ Greyhaven
+  vi: Giao diện Greyhaven
+  it: Aspetto Greyhaven
+  pl: Wygląd Greyhaven
+  uk: Оформлення Greyhaven
+  sk: Vzhľad Greyhaven
+  cs: Vzhled Greyhaven
+settings.greyhaven_desc:
+  en: "Apply the navy and teal palette with the selected material. Clears the background image selection only; all other settings stay."
+  zh-TW: "套用深藍與藍綠配色及選定材質。只清除背景圖片選擇；保留其他設定。"
+  zh-CN: "应用深蓝与蓝绿色调及选定材质。只清除背景图片选择；保留其他设置。"
+  de: "Marineblaue und türkise Farben mit dem gewählten Material anwenden. Nur die Auswahl des Hintergrundbilds wird entfernt; andere Einstellungen bleiben."
+  es: "Aplicar la paleta azul marino y turquesa con el material seleccionado. Solo borra la selección de la imagen de fondo; conserva los demás ajustes."
+  pt-BR: "Aplicar a paleta azul-marinho e verde-azulado com o material selecionado. Limpa apenas a seleção da imagem de fundo; mantém as demais configurações."
+  ja: "選択した素材で紺色と青緑色の配色を適用します。背景画像の選択のみを解除し、他の設定は保持します。"
+  ru: "Применить тёмно-синюю и бирюзовую палитру с выбранным материалом. Сбрасывается только выбор фонового изображения; остальные настройки сохраняются."
+  fr: "Appliquer la palette bleu marine et turquoise avec le matériau choisi. Seule la sélection de l’image de fond est effacée ; les autres réglages sont conservés."
+  ko: "선택한 소재에 남색과 청록색 색상표를 적용합니다. 배경 이미지 선택만 지우며 다른 설정은 유지합니다."
+  th: "ใช้ชุดสีน้ำเงินกรมท่าและเขียวอมฟ้ากับวัสดุที่เลือก ล้างเฉพาะการเลือกภาพพื้นหลังและคงการตั้งค่าอื่นไว้"
+  vi: "Áp dụng bảng màu xanh navy và xanh ngọc với vật liệu đã chọn. Chỉ bỏ chọn ảnh nền; giữ các cài đặt khác."
+  it: "Applica la tavolozza blu scuro e verde acqua con il materiale scelto. Cancella solo la selezione dell’immagine di sfondo; mantiene le altre impostazioni."
+  pl: "Zastosuj granatową i turkusową paletę z wybranym materiałem. Czyści tylko wybór obrazu tła; zachowuje pozostałe ustawienia."
+  uk: "Застосувати темно-синю та бірюзову палітру з вибраним матеріалом. Скидається лише вибір фонового зображення; решта налаштувань зберігаються."
+  sk: "Použiť tmavomodrú a tyrkysovú paletu s vybraným materiálom. Zruší sa len výber obrázka pozadia; ostatné nastavenia zostanú."
+  cs: "Použít tmavomodrou a tyrkysovou paletu s vybraným materiálem. Zruší se pouze výběr obrázku pozadí; ostatní nastavení zůstanou."
