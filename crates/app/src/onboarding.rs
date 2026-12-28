@@ -262,7 +262,9 @@ impl Takeover {
     pub(crate) const ALL: [Self; 3] = [Self::Off, Self::Folders, Self::FoldersAndWinE];
 
     /// The choices the page offers: Win+E and the File Explorer icon are Windows' own.
-    pub(crate) const OFFERED: &'static [Self] = if cfg!(windows) {
+    pub(crate) const OFFERED: &'static [Self] = if crate::standalone_pilot::ACTIVE {
+        &[Self::Off]
+    } else if cfg!(windows) {
         &Self::ALL
     } else {
         &[Self::Off, Self::Folders]
@@ -270,6 +272,9 @@ impl Takeover {
 
     /// What the settings have now.
     pub(crate) const fn of(s: &Settings) -> Self {
+        if crate::standalone_pilot::ACTIVE {
+            return Self::Off;
+        }
         match (s.open_folders_in_arke, s.win_e_opens_arke) {
             (false, _) => Self::Off,
             (true, false) => Self::Folders,
@@ -300,24 +305,28 @@ impl Connect {
         Self {
             takeover: Takeover::of(s),
             keep_running: s.keep_running,
-            start_menu: if offer_start_menu {
+            start_menu: if offer_start_menu && !crate::standalone_pilot::ACTIVE {
                 Some(s.start_menu)
             } else {
                 None
             },
-            autostart: s.autostart,
+            autostart: !crate::standalone_pilot::ACTIVE && s.autostart,
         }
     }
 
     /// Whether Arke will keep running in the background: as ticked, and always while it takes
     /// over from File Explorer.
     pub(crate) const fn background(&self) -> bool {
-        self.keep_running || self.takeover.needs_background()
+        self.keep_running || (!crate::standalone_pilot::ACTIVE && self.takeover.needs_background())
     }
 
     /// Writes it to the settings, as the switches in Settings › Integration would.
     pub(crate) const fn apply(&self, s: &mut Settings) {
         s.keep_running = self.background();
+        if crate::standalone_pilot::ACTIVE {
+            // Preserve stored choices outside this build; effective policy remains off.
+            return;
+        }
         s.open_folders_in_arke = self.takeover.needs_background();
         s.win_e_opens_arke = matches!(self.takeover, Takeover::FoldersAndWinE);
         if let Some(start_menu) = self.start_menu {
@@ -331,6 +340,34 @@ impl Connect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(windows, feature = "standalone-pilot"))]
+    #[test]
+    fn standalone_pilot_imported_and_stale_choices_are_inert() {
+        let mut s = Settings::default();
+        s.open_folders_in_arke = true;
+        s.win_e_opens_arke = true;
+        s.keep_running = false;
+        s.autostart = true;
+        s.start_menu = true;
+        assert!(!s.folders_open_in_arke());
+        assert!(!s.win_e_opens_arke_now());
+        let mut choice = Connect::from_settings(&s, true);
+        assert_eq!(Takeover::OFFERED, &[Takeover::Off]);
+        assert_eq!(choice.takeover, Takeover::Off);
+        assert_eq!(choice.start_menu, None);
+        assert!(!choice.autostart);
+        choice.takeover = Takeover::FoldersAndWinE;
+        choice.start_menu = Some(false);
+        choice.apply(&mut s);
+        assert!(!s.keep_running);
+        assert!(!s.folders_open_in_arke());
+        assert!(s.autostart && s.start_menu); // unrelated stored preferences preserved
+        s.open_folders(true);
+        assert!(!s.folders_open_in_arke());
+        assert!(!s.keep_running);
+    }
+
 
     /// The keys of settings.json whose values differ.
     fn changed_keys(before: &Settings, after: &Settings) -> Vec<String> {

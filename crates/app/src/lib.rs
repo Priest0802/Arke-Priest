@@ -166,6 +166,7 @@ mod shell;
 #[cfg(windows)]
 mod shell_host;
 mod spring;
+mod standalone_pilot;
 mod startup_wait;
 mod system_look;
 mod tags;
@@ -253,6 +254,9 @@ pub fn run() -> std::process::ExitCode {
     }
     #[cfg(any(windows, target_os = "linux"))]
     if args.get(1).map(String::as_str) == Some(INDEXD_ARG) {
+        if crate::standalone_pilot::ACTIVE {
+            return std::process::ExitCode::FAILURE;
+        }
         return arke_indexd::cli::run(args[2..].to_vec(), Some(INDEXD_ARG));
     }
     // Before app_main: no log file (it would hold %LOCALAPPDATA%\Arke open), residency or window.
@@ -290,6 +294,9 @@ pub fn run() -> std::process::ExitCode {
         return code;
     }
     let mut args = parse_args();
+    if crate::standalone_pilot::ACTIVE && args.embedding {
+        return std::process::ExitCode::FAILURE;
+    }
     // As the folder handler the shell hands over every folder, virtual ones included: what Arke
     // can't show goes to Explorer right away, before anything is initialized.
     // Not a place Arke wrote itself for a new window of its own (`instance::PLACE_ARG`).
@@ -507,7 +514,9 @@ fn app_main(mut args: Args) {
             Some(_) if elevated => return,
             Some(listener) => Some(listener),
             None if args.embedding => {
-                platform::takeover::forward_until_idle();
+                if !crate::standalone_pilot::ACTIVE {
+                    platform::takeover::forward_until_idle();
+                }
                 return;
             }
             None => return,
@@ -580,7 +589,11 @@ fn app_main(mut args: Args) {
         .filter(|_| !background && bench.is_none())
         .and_then(explorer::ahead::ColdStart::begin);
     // The folder verbs may call the resident Arke over COM (#340).
-    if resident && bench.is_none() && platform::takeover::registration_allowed() {
+    if !crate::standalone_pilot::ACTIVE
+        && resident
+        && bench.is_none()
+        && platform::takeover::registration_allowed()
+    {
         let _ = platform::takeover::serve();
     }
     log::info!(

@@ -723,7 +723,11 @@ impl GlobalSearch {
     pub(crate) fn set_service(&mut self, install: bool, cx: &mut Context<Self>) {
         // It installs into Program Files and the service list; a portable copy writes nothing
         // outside its folder (#345).
-        if self.service_busy || crate::paths::is_portable() || service_from_config() {
+        if crate::standalone_pilot::ACTIVE
+            || self.service_busy
+            || crate::paths::is_portable()
+            || service_from_config()
+        {
             return;
         }
         // Single binary: the service is `arke --indexd …` (Windows copies it to Program Files on

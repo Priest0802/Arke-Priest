@@ -1681,8 +1681,12 @@ fn index_control_state(cx: &App) -> (Option<(bool, bool)>, bool) {
     }
     let status = g.status;
     (
-        g.service_installed
-            .map(|installed| (installed, g.service_busy)),
+        if crate::standalone_pilot::ACTIVE {
+            None
+        } else {
+            g.service_installed
+                .map(|installed| (installed, g.service_busy))
+        },
         status.scanning.is_none() && status.count.is_some(),
     )
 }

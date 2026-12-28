@@ -37,6 +37,12 @@ fn unless_portable(row: AnyElement) -> AnyElement {
 }
 
 pub(super) fn autostart(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
+    if crate::standalone_pilot::ACTIVE {
+        return sub_row(
+            "Automatic startup unavailable in standalone pilot.".into(),
+            div().into_any_element(),
+        );
+    }
     unless_portable(card(
         Icon::Bolt,
         t!(AUTOSTART_TITLE),
@@ -192,6 +198,12 @@ pub(super) fn single_window(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> Any
 /// Explorer (the approval to register Arke for them was declined, or the setting was on before
 /// Arke asked), a line under it says so, with "Fix" to ask again (#451, #629).
 pub(super) fn takeover(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> AnyElement {
+    if crate::standalone_pilot::ACTIVE {
+        return sub_row(
+            "Standalone pilot: Explorer integration disabled. For prior explicit integration, use the independent recovery helper with its original snapshot.".into(),
+            div().into_any_element(),
+        );
+    }
     // Off, with its choice kept, while Arke doesn't stay in the background (#2233): it can't
     // answer then, so nothing is registered, and the lines below have nothing to say. Turned on
     // there it keeps Arke running too, and says so first (#2542).
@@ -279,7 +291,7 @@ fn admin_line(row: AnyElement, on: bool, cx: &App) -> AnyElement {
 
 /// Win+E too: a line of "Open folders in Arke", which it turns on.
 pub(super) fn win_e(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
-    if cfg!(all(windows, not(test))) {
+    if crate::standalone_pilot::ACTIVE || cfg!(all(windows, not(test))) {
         return sub_row(
             "Win+E stays with Windows File Explorer in this pilot.".into(),
             div().into_any_element(),
@@ -311,6 +323,12 @@ pub(super) fn win_e(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement 
 
 /// The Start menu shortcut; not shown for an installed copy, whose installer made one.
 pub(super) fn start_menu(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
+    if crate::standalone_pilot::ACTIVE {
+        return sub_row(
+            "Automatic Start menu shortcut unavailable in standalone pilot.".into(),
+            div().into_any_element(),
+        );
+    }
     unless_portable(card(
         Icon::WindowStart,
         t!(START_MENU_TITLE),

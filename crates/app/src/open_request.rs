@@ -576,6 +576,9 @@ pub(crate) fn search_computer(cx: &mut App, text: String) {
 /// "Show in folder" while Arke is the folder handler: a stand-in shell window for the folder that
 /// collects what the caller selects (`platform/src/windows/openinfolder.rs`) and forwards it to the running Arke.
 pub(crate) fn shell_window(args: &Args) -> Option<platform::takeover::ShowInFolder> {
+    if crate::standalone_pilot::ACTIVE {
+        return None;
+    }
     let folder = args.path.as_ref().filter(|p| p.is_absolute())?;
     // `--new-window` is Arke's own "Open in new window": no caller selects anything.
     if args.background

@@ -2648,7 +2648,7 @@ pub(crate) fn turn_off_takeover(path: &Path) -> bool {
 /// file before anything else starts (the folder handler deciding where Home goes). Off when the
 /// file is missing or unreadable; nothing is written.
 pub(crate) fn home_opens_arke() -> bool {
-    if cfg!(all(windows, not(test))) {
+    if crate::standalone_pilot::ACTIVE || cfg!(all(windows, not(test))) {
         return false;
     }
     file_switch("win_e_opens_arke")
@@ -2981,12 +2981,13 @@ impl Settings {
     /// made it, and the registration, the watcher and the hook stand down until it is back on.
     /// Every part that acts on the choice asks here, none reads the two switches on its own.
     pub(crate) fn folders_open_in_arke(&self) -> bool {
-        self.open_folders_in_arke && self.keep_running
+        crate::standalone_pilot::effective_choice(self.open_folders_in_arke && self.keep_running)
     }
 
     /// Turns [`Self::folders_open_in_arke`] on or off, as every switch for it does. On keeps Arke
     /// in the background as well, which it needs (#2542); off leaves that as it is.
     pub(crate) const fn open_folders(&mut self, on: bool) {
+        let on = crate::standalone_pilot::effective_choice(on);
         self.open_folders_in_arke = on;
         self.keep_running |= on;
     }

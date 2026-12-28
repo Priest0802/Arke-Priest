@@ -195,12 +195,18 @@ fn appdata() -> Result<PathBuf, ShellError> {
 /// Creates or removes the Startup folder shortcut. It points at this exe with `--background`
 /// (stay resident without a window). Just a file in the profile, no registry. Background thread.
 fn set_autostart(on: bool) -> Result<(), ShellError> {
+    if crate::standalone_pilot::ACTIVE {
+        return Err(ShellError::Unsupported);
+    }
     set_shortcut(&autostart_shortcut(&appdata()?), on, "--background")
 }
 
 /// Creates or removes the Start menu shortcut to this exe. Rewritten on every start while on, so
 /// it follows a moved exe. Just a file in the profile, no registry. Background thread.
 fn set_start_menu(on: bool) -> Result<(), ShellError> {
+    if crate::standalone_pilot::ACTIVE {
+        return Err(ShellError::Unsupported);
+    }
     set_shortcut(&start_menu_shortcut(&appdata()?), on, "")
 }
 
@@ -272,6 +278,9 @@ fn taskbar_identity() -> (&'static str, &'static Path) {
 /// Arke's Start menu shortcut. Follows `%APPDATA%`, so a test profile stays in its temp folder.
 /// Background thread.
 fn update_pinned_shortcuts() -> Result<usize, ShellError> {
+    if crate::standalone_pilot::ACTIVE {
+        return Err(ShellError::Unsupported);
+    }
     let appdata = appdata()?;
     let [taskbar, implicit] = app_id::pin_folders(&appdata);
     let mut shortcuts = app_id::shortcuts_in(&taskbar, false);
@@ -326,6 +335,9 @@ pub(crate) fn taskbar_app_id() -> &'static str {
 /// AppUserModelID, and each window takes its taskbar properties off as it is destroyed. Before the
 /// first window and the jump list.
 pub(crate) fn take_taskbar_identity() {
+    if crate::standalone_pilot::ACTIVE {
+        return;
+    }
     app_id::set_for_process(taskbar_identity().0);
     gpui_windows::set_destroy_handler(app_id::forget_window);
 }
@@ -419,7 +431,7 @@ pub(crate) fn wait_ui_busy(timeout: Option<std::time::Duration>) {
 /// whatever the process that opened it was started with (`--background`). UI thread, as the window
 /// opens. Not in tests, whose windows aren't the system's.
 pub(crate) fn label_app_window(window: WindowRef) {
-    if cfg!(test) {
+    if crate::standalone_pilot::ACTIVE || cfg!(test) {
         return;
     }
     let (id, exe) = taskbar_identity();
@@ -729,6 +741,9 @@ pub(crate) fn run_helper(args: &[String]) -> Option<std::process::ExitCode> {
         Some(picker::PICK_ARG) => {
             picker::run();
             Some(std::process::ExitCode::SUCCESS)
+        }
+        Some(folder_com::CHECK_ARG) if crate::standalone_pilot::ACTIVE => {
+            Some(std::process::ExitCode::FAILURE)
         }
         Some(folder_com::CHECK_ARG) => Some(folder_com::check_cli()),
         _ => None,
@@ -3153,10 +3168,16 @@ impl Shell for WinShell {
     }
 
     fn folder_visit(&self, slot: u64, visit: Option<crate::shell::FolderVisit>) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         crate::platform::windows::folder_visit::visit(slot, visit);
     }
 
     fn folder_revisit(&self, slot: u64) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         crate::platform::windows::folder_visit::revisit(slot);
     }
 
@@ -4278,6 +4299,9 @@ fn total_size(sources: &[PathBuf]) -> Option<u64> {
 /// Replaces the taskbar's jump list with the pinned and the recent folders, and the task that
 /// opens a new window. Call from a background thread.
 pub(crate) fn update_jump_list(pinned: &[PathBuf], recent: &[PathBuf]) -> Result<(), ShellError> {
+    if crate::standalone_pilot::ACTIVE {
+        return Err(ShellError::Unsupported);
+    }
     let labels = jumplist::Labels {
         favorites: &t!("sidebar.favorites"),
         recent: &t!("jumplist.recent"),

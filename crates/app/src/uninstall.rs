@@ -721,6 +721,10 @@ pub(crate) fn message_box(text: &str, ask: bool, warning: bool) -> bool {
 /// `arke --uninstall ...`: runs everything and returns the exit code (1 if a step failed).
 pub(crate) fn run_cli(args: &[String]) -> std::process::ExitCode {
     use crate::bench_index::console;
+    if crate::standalone_pilot::ACTIVE {
+        console::stderr(crate::standalone_pilot::UNINSTALL_REFUSAL);
+        return std::process::ExitCode::FAILURE;
+    }
     let options = Options::parse(args);
     let attached = console::attach();
     let lead = if attached { "\n" } else { "" };
@@ -790,6 +794,9 @@ pub(crate) fn run_cli(args: &[String]) -> std::process::ExitCode {
 /// From the app: starts `arke --uninstall --wait-pid <this> [--keep-settings]`, which finishes
 /// after the app has quit. The caller quits right after this returns `Ok`.
 pub(crate) fn start_from_app(keep_settings: bool) -> std::io::Result<()> {
+    if crate::standalone_pilot::ACTIVE {
+        return Err(std::io::Error::other(crate::standalone_pilot::UNINSTALL_REFUSAL));
+    }
     use std::os::windows::process::CommandExt as _;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     // A test pressing "Remove Arke" (the keyboard reach tests press every button) would start
@@ -833,6 +840,13 @@ pub(crate) fn start_from_app(keep_settings: bool) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "standalone-pilot")]
+    #[test]
+    fn standalone_pilot_never_starts_automatic_uninstaller() {
+        let error = start_from_app(true).unwrap_err();
+        assert!(error.to_string().contains("automatic uninstall disabled"));
+    }
 
     fn machine(root: &Path) -> Machine {
         Machine {

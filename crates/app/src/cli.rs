@@ -64,6 +64,9 @@ pub(crate) fn print_version() -> std::process::ExitCode {
         crate::build_info::VERSION,
         crate::build_info::COMMIT,
     ));
+    if crate::standalone_pilot::ACTIVE {
+        crate::bench_index::console::stdout("standalone-pilot: active (Windows shell integration disabled)\n");
+    }
     std::process::ExitCode::SUCCESS
 }
 

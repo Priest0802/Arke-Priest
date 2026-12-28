@@ -103,6 +103,8 @@ features = [
 ]
 
 [features]
+# Opt-in Windows portable pilot: no automatic shell integration or interception.
+standalone-pilot = []
 # A made-up phone for screenshots and recordings (`demo_phone.rs`); never in a release build.
 demo-devices = ["arke-remote/test-support"]
 
