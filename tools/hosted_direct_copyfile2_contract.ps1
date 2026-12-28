@@ -52,7 +52,7 @@ function Set-ExactDirectoryAcl([string]$Path,[Security.AccessControl.FileSystemR
 try {
     # Refuse before any account, native helper or scratch creation.
     if ($env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_REPOSITORY -cne 'Priest0802/Arke-Priest' -or
-        $env:GITHUB_REF -cne 'refs/heads/athena/direct-copyfile2-contract-ci' -or
+        $env:GITHUB_REF -cne 'refs/heads/athena/direct-copyfile2-contract-account-fix' -or
         $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
         $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_EVENT_NAME -cne 'push' -or
         $env:GITHUB_RUN_ATTEMPT -cne '1' -or $env:ARKE_DIRECT_COPYFILE2_OPT_IN -cne 'YES' -or
@@ -92,17 +92,23 @@ try {
     if ((Get-FileHash -LiteralPath $helper -Algorithm SHA256).Hash -ine 'ebaee6ecc192fbb4f0926a171a5239aea841d2d4e3265a3ca3695e084f20d322') { throw 'JOB_HELPER_REJECTED' }
     Add-Type -Path $helper -ErrorAction Stop | Out-Null
 
-    $stageCode = 'PARENT_ACCOUNT'
+    $stageCode = 'PARENT_ACCOUNT_PARAMETERS'
     $guid = [Guid]::NewGuid().ToString('N')
     $nonce = [Guid]::NewGuid().ToString('N')
     $stage = Join-Path $runnerTemp ("arke-standard-smoke-$guid")
     $account = 'ArkeDirect_' + $guid.Substring(0,9)
+    $description = 'Disposable direct CopyFile2 test'
+    Assert-DirectAccountParameters $account $description
+    $stageCode = 'PARENT_ACCOUNT_COLLISION'
     if (Test-Path -LiteralPath $stage) { throw 'SCRATCH_REJECTED' }
     if (Get-LocalUser -Name $account -ErrorAction SilentlyContinue) { throw 'ACCOUNT_COLLISION' }
+    $stageCode = 'PARENT_ACCOUNT_CREDENTIAL'
     $random = [Security.Cryptography.RandomNumberGenerator]::GetBytes(32)
     $password = ConvertTo-SecureString ('Aa9!' + [Convert]::ToBase64String($random)) -AsPlainText -Force
     [Array]::Clear($random,0,$random.Length)
-    $created = New-LocalUser -Name $account -Password $password -AccountExpires (Get-Date).AddHours(2) -Description 'Disposable direct CopyFile2 contract standard account'
+    $stageCode = 'PARENT_ACCOUNT_CREATE'
+    $created = New-LocalUser -Name $account -Password $password -AccountExpires (Get-Date).AddHours(2) -Description $description
+    $stageCode = 'PARENT_ACCOUNT_GROUP_CHECK'
     $sid = $created.SID
     $users = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
     $admins = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')

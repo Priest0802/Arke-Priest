@@ -14,3 +14,8 @@ function Assert-DirectRelease([bool]$Assigned, [bool]$Exited, [uint32]$Active) {
 function Assert-DirectJobDrained([bool]$Exited, [uint32]$Active) {
     if (!$Exited -or $Active -ne 0) { throw 'PROCESS_TREE_NOT_EMPTY' }
 }
+function Assert-DirectAccountParameters([string]$Name,[string]$Description) {
+    # New-LocalUser's documented limits are 20 for Name and 48 for Description.
+    if ($Name.Length -gt 20 -or $Name -cnotmatch '^ArkeDirect_[0-9a-f]{9}$' -or
+        $Description.Length -lt 1 -or $Description.Length -gt 48) { throw 'ACCOUNT_PARAMETERS_REJECTED' }
+}

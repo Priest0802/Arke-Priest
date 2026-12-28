@@ -25,4 +25,11 @@ Reject { Assert-DirectRelease $true $true 1 }
 Pass { Assert-DirectJobDrained $true 0 }
 Reject { Assert-DirectJobDrained $true 1 }
 Reject { Assert-DirectJobDrained $false 0 }
+Pass { Assert-DirectAccountParameters 'ArkeDirect_012345678' 'Disposable direct CopyFile2 test' }
+Pass { Assert-DirectAccountParameters 'ArkeDirect_012345678' ('a' * 48) }
+Reject { Assert-DirectAccountParameters 'ArkeDirect_012345678' ('a' * 49) }
+Reject { Assert-DirectAccountParameters 'ArkeDirect_0123456789' 'valid' }
+Reject { Assert-DirectAccountParameters 'ArkeDirect_01234567X' 'valid' }
+Reject { Assert-DirectAccountParameters '' 'valid' }
+Reject { Assert-DirectAccountParameters 'ArkeDirect_012345678' '' }
 "$count pure supervisor policy cases passed"
