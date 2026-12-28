@@ -44,6 +44,22 @@ class Boundary(unittest.TestCase):
         for forbidden in ("elapsed_seconds", "cpu_seconds", "sampled_peak", "fixture", "flush_seconds", "mib_per_s"):
             self.assertNotIn(forbidden, text)
 
+    def test_mixed_single_double_four_arms_are_exact_and_residuals_rejected(self):
+        data = envelope()
+        for row in data["rows"][::2]:
+            row["copyfile2"].update(matched_cancel_callbacks=2, observed_cancel_callbacks=2,
+                                    claimed_return_cancel_callbacks=2)
+        data["summary"] = profile.summarize(data["rows"], "cancel", child.SIZE, child.CACHE)
+        self.assertEqual(self.validate(data)["verified_arms"], 4)
+        for name in ("complete_files", "partial_files"):
+            bad = copy.deepcopy(data)
+            bad["rows"][0][name] = 1
+            with self.assertRaises(ValueError):
+                self.validate(bad)
+        good = child.diagnostic("complete", "SUCCESS", 4)
+        self.assertEqual(good["schema"], 3)
+        self.assertEqual(good["callback_evidence"], child.COMPLETE_CALLBACK_EVIDENCE)
+
     def test_exact_clean_environment_adds_only_profile_opt_in(self):
         args = (r"C:\Windows", r"D:\scratch\work", "synthetic", "VM", "github_123")
         old = shared.expected_environment(*args)
@@ -103,12 +119,14 @@ class Boundary(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.validate(data)
 
-    def test_exact_requested_fallback_cancellation_accepted(self):
+    def test_exact_requested_fallback_cancellation_rejected(self):
         data = envelope()
-        desired = metrics("existing", size=child.SIZE, cancel=True, fallback=True)
+        desired = metrics("existing", size=child.SIZE, cancel=True, fallback=True, responses=2)
         data["rows"][0]["copyfile2"] = desired["copyfile2"]
-        data["summary"] = profile.summarize(data["rows"], "cancel", child.SIZE, child.CACHE)
-        self.assertEqual(self.validate(data)["arms"][0]["copyfile2"]["fallback_attempts"], 1)
+        with self.assertRaises(ValueError):
+            profile.summarize(data["rows"], "cancel", child.SIZE, child.CACHE)
+        with self.assertRaises(ValueError):
+            self.validate(data)
 
     def test_fixed_failure_codes_and_verified_prefix(self):
         with tempfile.TemporaryDirectory() as t:
@@ -211,8 +229,9 @@ class Boundary(unittest.TestCase):
                     dict(good, stage="environment"), dict(good, first_unverified_arm="bad"),
                     dict(good, secret="value"), dict(good, verified_arms=True),
                     dict(good, native_return_evidence="CLAIMED_OTHER_ERROR"),
+                    dict(good, callback_evidence="MATCHED_SINGLE"),
                     dict(good, callback_evidence="DUPLICATE"),
-                    dict(good, schema=1)):
+                    dict(good, schema=1), dict(good, schema=2)):
             with self.assertRaises(ValueError):
                 child.validate_diagnostic(bad)
 

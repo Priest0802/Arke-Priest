@@ -80,8 +80,7 @@ def verify_row(row, arm):
         if row[k] is not None:
             shared.require(type(row[k]) is int and 0 <= row[k] <= 256 << 30)
     shared.require(type(row["complete_files"]) is int and type(row["partial_files"]) is int
-                   and 0 <= row["complete_files"] <= 1 and 0 <= row["partial_files"] <= 1
-                   and row["complete_files"] + row["partial_files"] <= 1)
+                   and row["complete_files"] == row["partial_files"] == 0)
     bench.validate_profile_metrics(row, policy, TOTAL, True)
     # No copy speed, ordinary elapsed, cpu/memory, private fixture IDs or paths
     # may leave this boundary. Cancellation latency is a correctness gate.
@@ -116,20 +115,23 @@ def validate_report(envelope, candidate_hash, baseline_hash):
             "classification": "CANCELLATION_CORRECTNESS_ONLY", "verified_arms": len(PLAN)}
 
 
+COMPLETE_CALLBACK_EVIDENCE = "ALL_ARMS_MATCHED_SINGLE_OR_DOUBLE"
+
+
 def diagnostic(stage, reason, verified=0):
     # Evidence describes the first unverified arm, or all four only after
     # successful full validation. Missing evidence is unknown, not zero.
     complete = stage == "complete" and reason == "SUCCESS" and verified == len(PLAN)
-    return {"schema": 2, "stage": stage, "reason": reason, "verified_arms": verified,
+    return {"schema": 3, "stage": stage, "reason": reason, "verified_arms": verified,
             "first_unverified_arm": None if verified == len(PLAN) else "/".join(PLAN[verified][1:]),
             "native_return_evidence": "CLAIMED_REQUEST_ABORTED" if complete else None,
-            "callback_evidence": "EXACT_MATCH" if complete else None}
+            "callback_evidence": COMPLETE_CALLBACK_EVIDENCE if complete else None}
 
 
 def validate_diagnostic(d):
     shared.keys(d, "schema stage reason verified_arms first_unverified_arm native_return_evidence callback_evidence")
     n = d["verified_arms"]
-    shared.require(type(d["schema"]) is int and d["schema"] == 2 and d["stage"] in STAGES
+    shared.require(type(d["schema"]) is int and d["schema"] == 3 and d["stage"] in STAGES
                    and d["reason"] in REASONS and type(n) is int and 0 <= n <= len(PLAN)
                    and d["first_unverified_arm"] == (None if n == len(PLAN) else "/".join(PLAN[n][1:])))
     shared.require(d["stage"] in ("harness", "result_schema", "complete") or n == 0)
@@ -150,15 +152,17 @@ def validate_diagnostic(d):
     returned, callback = d["native_return_evidence"], d["callback_evidence"]
     shared.require((returned is None and callback is None)
                    or (type(returned) is str and returned in bench.RETURN_EVIDENCE
-                       and type(callback) is str and callback in bench.CALLBACK_EVIDENCE))
+                       and type(callback) is str and callback in (bench.CALLBACK_EVIDENCE | {COMPLETE_CALLBACK_EVIDENCE})))
     if d["stage"] == "complete":
-        shared.require(n == len(PLAN) and returned == "CLAIMED_REQUEST_ABORTED" and callback == "EXACT_MATCH")
+        shared.require(n == len(PLAN) and returned == "CLAIMED_REQUEST_ABORTED" and callback == COMPLETE_CALLBACK_EVIDENCE)
     elif d["stage"] != "harness":
         shared.require(returned is None and callback is None)
+    else:
+        shared.require(callback != COMPLETE_CALLBACK_EVIDENCE)
     if d["reason"] == "CANCEL_CALLBACK_UNVERIFIED":
-        shared.require(callback is not None and callback != "EXACT_MATCH")
+        shared.require(callback is not None and callback not in bench.MATCHED_CALLBACK_EVIDENCE)
     if d["reason"] == "NATIVE_RETURN_UNVERIFIED":
-        shared.require(returned is not None and returned != "CLAIMED_REQUEST_ABORTED" and callback == "EXACT_MATCH")
+        shared.require(returned is not None and returned != "CLAIMED_REQUEST_ABORTED" and callback in bench.MATCHED_CALLBACK_EVIDENCE)
     return d
 
 
@@ -176,6 +180,16 @@ def failure_reason(session, row, arm, evidence=None):
     # Known exact supervisor messages or reviewed fixed prefixes only.
     # They classify a boundary, never publish the message or its path.
     error = row.get("error")
+    if error in ("profile cancellation left target file",
+                 "profile cancellation left unexpected residual inventory",
+                 "profile cancellation left unexpected destination entry",
+                 "profile destination changed during validation",
+                 "profile destination parent not a known plain directory",
+                 "profile destination container not a plain directory"):
+        return "FIXTURE_INTEGRITY_REJECTED"
+    if error in ("profile cancellation residual inventory changed before cleanup",
+                 "profile cancellation source changed before cleanup"):
+        return "FIXTURE_CLEANUP_REJECTED"
     reason = shared.known_reason(error)
     if reason in {"DISK_RESERVE", "SUITE_DEADLINE", "FIXTURE_REPARSE_OR_SPECIAL"}:
         return "FIXTURE_GUARD_REJECTED"
@@ -216,7 +230,7 @@ def failure_reason(session, row, arm, evidence=None):
         latency = result.get("cancel_latency_seconds")
         if type(latency) not in (float, int) or not math.isfinite(latency) or not 0 <= latency <= 3:
             return "CANCEL_LATENCY_INVALID"
-        if callback != "EXACT_MATCH":
+        if callback not in bench.MATCHED_CALLBACK_EVIDENCE:
             return "CANCEL_CALLBACK_UNVERIFIED"
         if returned != "CLAIMED_REQUEST_ABORTED":
             return "NATIVE_RETURN_UNVERIFIED"

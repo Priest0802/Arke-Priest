@@ -77,6 +77,7 @@ class Visibility(unittest.TestCase):
             json.dumps({**good, "first_unverified_arm": "PRIVATE_SECRET"}),
             json.dumps({**good, "native_return_evidence": "PRIVATE_SECRET"}),
             json.dumps({**good, "callback_evidence": "PRIVATE_SECRET"}),
+            json.dumps({**good, "schema": 2}),
             json.dumps(child.diagnostic("complete", "SUCCESS", 4)),
             "PRIVATE_SECRET" * 2000,
         ]
@@ -152,6 +153,21 @@ class Visibility(unittest.TestCase):
         log.write_text(bench.RESULT_PREFIX+json.dumps(native))
         self.assertEqual(child.failure_reason(self.root,row,child.PLAN[0]),"CANCEL_CALLBACK_UNVERIFIED")
 
+    def test_matching_double_is_not_callback_failure_and_residual_reason_fixed(self):
+        native = metrics("existing",size=child.SIZE,cancel=True,responses=2)
+        row = {"fixture":"trial-"+"a"*32,"outcome":"error","error":"unclassified PRIVATE_SECRET"}
+        log = self.root/(row["fixture"]+".log")
+        log.write_text(bench.RESULT_PREFIX+json.dumps(native))
+        detail = {}
+        self.assertEqual(child.failure_reason(self.root,row,child.PLAN[0],detail),
+                         "INTEGRITY_OR_CLEANUP_REJECTED")
+        self.assertEqual(detail,{"native_return_evidence":"CLAIMED_REQUEST_ABORTED",
+                                 "callback_evidence":"MATCHED_DOUBLE"})
+        row["error"] = "profile cancellation left target file"
+        self.assertEqual(child.failure_reason(self.root,row,child.PLAN[0]),"FIXTURE_INTEGRITY_REJECTED")
+        row["error"] = "profile cancellation residual inventory changed before cleanup"
+        self.assertEqual(child.failure_reason(self.root,row,child.PLAN[0]),"FIXTURE_CLEANUP_REJECTED")
+
     def test_failed_native_return_and_callback_categories_are_separate_and_fixed(self):
         session=self.root/"arke-transfer-bench-12345678"
         session.mkdir()
@@ -160,15 +176,24 @@ class Visibility(unittest.TestCase):
         row=dict(data["rows"][0],outcome="error",integrity=False,error="PRIVATE_SECRET")
         (session/"profile-results.jsonl").write_text(json.dumps(row)+"\n")
         log=session/(row["fixture"]+".log")
+        zero={"matched_cancel_callbacks":0,"observed_cancel_callbacks":0,
+              "matched_cancel_attempts":0,"claimed_return_cancel_callbacks":0}
         cases=[
-            ({"matched_cancel_callbacks":0},"CANCEL_CALLBACK_UNVERIFIED","CLAIMED_REQUEST_ABORTED","ZERO"),
-            ({"matched_cancel_callbacks":2},"CANCEL_CALLBACK_UNVERIFIED","CLAIMED_REQUEST_ABORTED","DUPLICATE"),
-            ({"unmatched_cancel_callbacks":1,"unmatched_context":1},"CANCEL_CALLBACK_UNVERIFIED","CLAIMED_REQUEST_ABORTED","UNMATCHED_CONTEXT"),
-            ({"unmatched_cancel_callbacks":1,"unmatched_attempt_serial":1},"CANCEL_CALLBACK_UNVERIFIED","CLAIMED_REQUEST_ABORTED","UNMATCHED_ATTEMPT_SERIAL"),
+            (zero,"CANCEL_CALLBACK_UNVERIFIED","CLAIMED_REQUEST_ABORTED","ZERO"),
+            ({"matched_cancel_callbacks":3,"observed_cancel_callbacks":3,"claimed_return_cancel_callbacks":3},
+             "CANCEL_CALLBACK_UNVERIFIED","CLAIMED_REQUEST_ABORTED","RESPONSE_LIMIT_EXCEEDED"),
+            ({"unmatched_cancel_callbacks":1,"observed_cancel_callbacks":2,"unmatched_context":1},
+             "CANCEL_CALLBACK_UNVERIFIED","CLAIMED_REQUEST_ABORTED","UNMATCHED_CONTEXT"),
+            ({"unmatched_cancel_callbacks":1,"observed_cancel_callbacks":2,"unmatched_attempt_serial":1},
+             "CANCEL_CALLBACK_UNVERIFIED","CLAIMED_REQUEST_ABORTED","UNMATCHED_ATTEMPT_SERIAL"),
+            ({"lifecycle_invalid":1},"CANCEL_CALLBACK_UNVERIFIED","LIFECYCLE_INVALID","LIFECYCLE_INVALID"),
             ({"claimed_request_aborted_returns":0,"request_aborted_returns":0,"successes_with_unbuffered":1,
-              "claimed_success_returns":1,"matched_cancel_callbacks":0},"CANCEL_CALLBACK_UNVERIFIED","CLAIMED_SUCCESS","ZERO"),
+              "claimed_success_returns":1,**zero},"CANCEL_CALLBACK_UNVERIFIED","CLAIMED_SUCCESS","ZERO"),
             ({"claimed_request_aborted_returns":0,"request_aborted_returns":0,"other_error_returns":1,
-              "claimed_other_error_returns":1},"NATIVE_RETURN_UNVERIFIED","CLAIMED_OTHER_ERROR","EXACT_MATCH"),
+              "claimed_other_error_returns":1},"NATIVE_RETURN_UNVERIFIED","CLAIMED_OTHER_ERROR","MATCHED_SINGLE"),
+            ({"claimed_request_aborted_returns":0,"request_aborted_returns":0,"other_error_returns":1,
+              "claimed_other_error_returns":1,"matched_cancel_callbacks":2,"observed_cancel_callbacks":2,
+              "claimed_return_cancel_callbacks":2},"NATIVE_RETURN_UNVERIFIED","CLAIMED_OTHER_ERROR","MATCHED_DOUBLE"),
         ]
         for update,reason,returned,callback in cases:
             native=metrics("existing",size=child.SIZE,cancel=True)

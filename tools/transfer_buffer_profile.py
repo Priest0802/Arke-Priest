@@ -71,6 +71,9 @@ def summarize(rows: list[dict], tier: str, size: int, cache: str) -> dict:
         if row.get("integrity") is not True:
             return result
         bench.validate_profile_metrics(row, policy, size * bench.MIB, tier == "cancel")
+        if tier == "cancel" and row.get("outcome") == "cancelled":
+            if any(type(row.get(key)) is not int or row[key] != 0 for key in ("complete_files", "partial_files")):
+                raise ValueError("profile cancellation left residual target")
     if len(rows) != len(plan):
         return result
     if tier == "cancel":

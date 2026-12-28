@@ -1982,7 +1982,7 @@ fn copy_asking(
     #[cfg(test)]
     {
         // SAFETY: both strings and params/context live through the call as below.
-        buffer_profile::begin_call(
+        let token = buffer_profile::begin_call(
             profile_paths.0,
             profile_paths.1,
             chunks.progress.bytes.load(Ordering::Relaxed),
@@ -1992,6 +1992,7 @@ fn copy_asking(
         buffer_profile::call(
             profile_paths.0,
             profile_paths.1,
+            token,
             flags,
             buffer_profile::NativeReturn::classify(&result),
         );
@@ -2023,7 +2024,7 @@ unsafe extern "system" fn on_chunk(
     chunks.progress.wait_if_paused();
     if chunks.progress.cancel.load(Ordering::Relaxed) {
         #[cfg(test)]
-        buffer_profile::cancel_callback(std::ptr::from_ref(chunks) as usize);
+        buffer_profile::cancel_callback(std::ptr::from_ref(chunks) as usize, message.Type.0);
         return COPYFILE2_PROGRESS_CANCEL;
     }
     if message.Type == COPYFILE2_CALLBACK_CHUNK_FINISHED {

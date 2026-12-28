@@ -81,7 +81,7 @@ using the explicit profile arm.
    ignored profile test appears once in both test binaries. No timing yet.
 2. Cancellation tier at 512 or 1024 MiB first: four arms, both policies
    on both builds, 1 attempt each. Require explicit Cancelled, correct
-   partial prefix/unmodified source and latency within the existing 3 s
+   exact one-file destination absence/unmodified source and latency within the existing 3 s
    provisional investigation bound, and reported partial file bytes increasing
    during an outstanding exact scoped CopyFile2 attempt (not directory/plan
    progress or stale fallback bytes). The proposed test-only two-phase gate
@@ -90,11 +90,15 @@ using the explicit profile arm.
    30 s ceiling with no fallback reset. Overdue samples/actual request
    timestamps, preparation/progress deadline or completed-before-cancel are
    inconclusive; the ordinary smoke remains 750 ms. Verify exact
-   requested/removed/attempted flags, retry count, zero successful API calls,
-   and exactly one existing native CANCEL callback for the same claimed
-   attempt/context with zero unmatched callbacks. Require that exact claimed
-   attempt's actual native HRESULT class to be ERROR_REQUEST_ABORTED, not
-   aggregate Cancelled, a successful API return or another error;
+   requested/removed/attempted flags, exactly one checked begun/returned
+   native API attempt (no fallback), zero successful API calls, and one or
+   two valid native CANCEL responses in that one exact claimed attempt/context,
+   with zero unmatched, unsupported-dense, invalid, overflow or lifecycle
+   errors. Direct run 52328479232 observed two matching responses per one
+   direct attempt and typed REQUEST_ABORTED; the bound 1..2 is diagnostic,
+   not a universal Windows cardinality guarantee or proof of the earlier
+   engine failure. Require the exact claimed actual native HRESULT class
+   ERROR_REQUEST_ABORTED, not aggregate Cancelled, success or another error;
    no destination flush or performance comparison in this
    tier. Completion before cancellation or either deadline cancel is
    inconclusive and stops, not retried or called successful. Separate GUI

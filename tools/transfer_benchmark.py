@@ -194,7 +194,49 @@ def validate_cancelled(dest: Path, source: Path, expected: dict[str, tuple[int, 
     return {"complete_files": complete, "partial_files": partial}
 
 
-def cleanup_fixture(trial: Path, session: Path, nonce: str) -> None:
+def validate_profile_cancelled_absence(dest: Path, expected: dict[str, tuple[int, str]],
+                                        dirs: set[str], deadline: float | None = None) -> dict[str, int]:
+    """Exact dense single-file CopyFile2 profile: no residual target, never follow links."""
+    if len(expected) != 1 or dirs:
+        raise ValueError("profile cancellation fixture must be one flat file")
+    name = next(iter(expected))
+    if (type(name) is not str or Path(name).name != name or name in (".", "..") or not name
+            or any(c in name for c in ("/", "\\", ":"))):
+        raise ValueError("profile cancellation fixture name invalid")
+    budget(deadline)
+    if not stat.S_ISDIR(plain(dest).st_mode):
+        raise ValueError("profile destination container not a plain directory")
+    entries = set()
+    for entry in dest.iterdir():
+        budget(deadline)
+        if entry.name != "source" or entries:
+            raise ValueError("profile cancellation left unexpected destination entry")
+        entries.add(entry.name)
+    landed = dest / "source"
+    try:
+        info = plain(landed)  # lstat, including dangling links/reparse
+    except FileNotFoundError:
+        if "source" in entries:
+            raise ValueError("profile destination changed during validation")
+        return {"complete_files": 0, "partial_files": 0}
+    if "source" not in entries or not stat.S_ISDIR(info.st_mode):
+        raise ValueError("profile destination parent not a known plain directory")
+    leaf = landed / name
+    try:
+        plain(leaf)  # Any residual leaf, not just incorrect contents, rejects.
+    except FileNotFoundError:
+        pass
+    else:
+        raise ValueError("profile cancellation left target file")
+    actual, actual_dirs = inventory(landed, deadline)
+    if actual or actual_dirs:
+        raise ValueError("profile cancellation left unexpected residual inventory")
+    return {"complete_files": 0, "partial_files": 0}
+
+
+def cleanup_fixture(trial: Path, session: Path, nonce: str,
+                    profile_cancel_expected: dict[str, tuple[int, str]] | None = None,
+                    deadline: float | None = None) -> None:
     """Only after a child returned and integrity was checked; never perform a broad deletion."""
     if trial.parent != session or not trial.name.startswith("trial-"):
         raise ValueError("cleanup outside own trial")
@@ -205,7 +247,20 @@ def cleanup_fixture(trial: Path, session: Path, nonce: str) -> None:
         raise ValueError("cleanup marker mismatch")
     if set(p.name for p in trial.iterdir()) != {"source", "dest", MARKER}:
         raise ValueError("unexpected trial entries; retaining fixture")
-    files, dirs = inventory(trial)
+    if profile_cancel_expected is not None:
+        # Recheck lstat-based target absence at the cleanup boundary.
+        validate_profile_cancelled_absence(trial / "dest", profile_cancel_expected, set(), deadline)
+    files, dirs = inventory(trial, deadline) if profile_cancel_expected is not None else inventory(trial)
+    if profile_cancel_expected is not None:
+        # Exact final ownership/inventory and source SHA before deleting anything.
+        # A late target, source drift or unknown directory retains the whole fixture.
+        name = next(iter(profile_cancel_expected))
+        source_rel = "source/" + name
+        if (set(files) != {MARKER, source_rel}
+                or not {"source", "dest"} <= dirs <= {"source", "dest", "dest/source"}):
+            raise ValueError("profile cancellation residual inventory changed before cleanup")
+        if hash_file(files[source_rel], deadline) != profile_cancel_expected[name]:
+            raise ValueError("profile cancellation source changed before cleanup")
     for path in files.values():
         path.unlink()
     for rel in sorted(dirs, key=lambda p: len(Path(p).parts), reverse=True):
@@ -315,77 +370,127 @@ PROFILE_COUNT_FIELDS = frozenset({
     "default_requested_unbuffered", "policy_removed_unbuffered",
     "calls_with_unbuffered", "calls_without_unbuffered",
     "successes_with_unbuffered", "successes_without_unbuffered", "fallback_attempts",
-    "matched_cancel_callbacks", "unmatched_cancel_callbacks",
+    "scoped_attempts_started", "scoped_attempts_returned", "qualified_cancel_claims",
+    "matched_cancel_attempts", "claimed_return_cancel_callbacks",
+    "active_attempts_at_snapshot", "lifecycle_invalid", "observed_cancel_callbacks",
+    "callback_count_overflow", "matched_cancel_callbacks", "unmatched_cancel_callbacks",
     "unmatched_no_active_attempt", "unmatched_context", "unmatched_no_claim", "unmatched_attempt_serial",
+    "unmatched_unsupported_dense_message", "unmatched_invalid_message_type",
     "request_aborted_returns", "other_error_returns",
     "claimed_success_returns", "claimed_request_aborted_returns", "claimed_other_error_returns",
 })
+LIFECYCLE_COUNT_FIELDS = frozenset({
+    "scoped_attempts_started", "scoped_attempts_returned", "qualified_cancel_claims",
+    "active_attempts_at_snapshot", "lifecycle_invalid",
+})
 CALLBACK_COUNT_FIELDS = frozenset({
+    "matched_cancel_attempts", "claimed_return_cancel_callbacks",
+    "observed_cancel_callbacks", "callback_count_overflow",
     "matched_cancel_callbacks", "unmatched_cancel_callbacks", "unmatched_no_active_attempt",
     "unmatched_context", "unmatched_no_claim", "unmatched_attempt_serial",
+    "unmatched_unsupported_dense_message", "unmatched_invalid_message_type",
 })
+RETURN_COUNT_FIELDS = PROFILE_COUNT_FIELDS - CALLBACK_COUNT_FIELDS - LIFECYCLE_COUNT_FIELDS
 RETURN_EVIDENCE = frozenset({
-    "MALFORMED", "NO_RETURN", "CLAIMED_REQUEST_ABORTED", "CLAIMED_SUCCESS",
+    "MALFORMED", "LIFECYCLE_INVALID", "NO_RETURN", "CLAIMED_REQUEST_ABORTED", "CLAIMED_SUCCESS",
     "CLAIMED_OTHER_ERROR", "OTHER_ATTEMPT_SUCCESS", "UNCLAIMED_REQUEST_ABORTED",
     "UNCLAIMED_OTHER_ERROR",
 })
+MATCHED_CALLBACK_EVIDENCE = frozenset({"MATCHED_SINGLE", "MATCHED_DOUBLE"})
 CALLBACK_EVIDENCE = frozenset({
-    "MALFORMED", "ZERO", "EXACT_MATCH", "DUPLICATE", "UNMATCHED_NO_ACTIVE_ATTEMPT",
-    "UNMATCHED_CONTEXT", "UNMATCHED_NO_CLAIM", "UNMATCHED_ATTEMPT_SERIAL", "UNMATCHED_MIXED",
-})
+    "MALFORMED", "ZERO", "LIFECYCLE_INVALID", "OVERFLOW", "RESPONSE_LIMIT_EXCEEDED",
+    "UNMATCHED_NO_ACTIVE_ATTEMPT", "UNMATCHED_CONTEXT", "UNMATCHED_NO_CLAIM",
+    "UNMATCHED_ATTEMPT_SERIAL", "UNMATCHED_UNSUPPORTED_DENSE_MESSAGE",
+    "UNMATCHED_INVALID_MESSAGE_TYPE", "UNMATCHED_MIXED",
+}) | MATCHED_CALLBACK_EVIDENCE
+CALLBACK_OBSERVATION_LIMIT = 1024
 
 
 def classify_profile_count_evidence(counts: object) -> tuple[str, str]:
-    """Only two fixed diagnostic enums, no arbitrary values or raw HRESULT."""
+    """Fixed diagnostic enums; actual return and valid same-attempt responses are separate."""
     if type(counts) is not dict or set(counts) != PROFILE_COUNT_FIELDS:
         return "MALFORMED", "MALFORMED"
-    # Native calls are bounded to two; diagnostic callback cardinality may
-    # legitimately exceed two. Classify bounded repeats without weakening
-    # the strict report gate's exact-one/zero unmatched requirement.
-    return_fields = PROFILE_COUNT_FIELDS - CALLBACK_COUNT_FIELDS
-    if any(type(counts[k]) is not int or not 0 <= counts[k] <= 2 for k in return_fields):
-        returned = "MALFORMED"
-    else:
+    return_valid = all(type(counts[k]) is int and 0 <= counts[k] <= 2 for k in RETURN_COUNT_FIELDS)
+    lifecycle_valid = all(type(counts[k]) is int and 0 <= counts[k] <= 2 for k in LIFECYCLE_COUNT_FIELDS)
+    if lifecycle_valid:
+        lifecycle_valid = all(counts[k] <= 1 for k in (
+            "qualified_cancel_claims", "active_attempts_at_snapshot", "lifecycle_invalid"))
+    # Callback proof is independently derived from exact token lifecycle
+    # counters, not from a valid HRESULT field. The return classifier also
+    # reconciles actual typed calls/claims to that lifecycle.
+    lifecycle_shape_ok = (lifecycle_valid
+                          and counts["scoped_attempts_started"] == counts["scoped_attempts_returned"]
+                          and counts["qualified_cancel_claims"] <= counts["scoped_attempts_returned"]
+                          and not counts["active_attempts_at_snapshot"] and not counts["lifecycle_invalid"])
+    if return_valid and lifecycle_valid:
         calls = counts["calls_with_unbuffered"] + counts["calls_without_unbuffered"]
         success = counts["successes_with_unbuffered"] + counts["successes_without_unbuffered"]
         aborted, other = counts["request_aborted_returns"], counts["other_error_returns"]
         cs, ca, co = (counts["claimed_success_returns"], counts["claimed_request_aborted_returns"],
                       counts["claimed_other_error_returns"])
-        if (success + aborted + other != calls or cs + ca + co > 1
+        claimed_returns = cs + ca + co
+        if (calls > 2 or success + aborted + other != calls or claimed_returns > 1
                 or cs > success or ca > aborted or co > other):
             returned = "MALFORMED"
-        elif cs:
-            returned = "CLAIMED_SUCCESS"
-        elif success:
-            returned = "OTHER_ATTEMPT_SUCCESS"
-        elif ca:
-            returned = "CLAIMED_REQUEST_ABORTED"
-        elif co:
-            returned = "CLAIMED_OTHER_ERROR"
-        elif aborted:
-            returned = "UNCLAIMED_REQUEST_ABORTED"
-        elif other:
-            returned = "UNCLAIMED_OTHER_ERROR"
         else:
-            returned = "NO_RETURN"
-    if any(type(counts[k]) is not int or not 0 <= counts[k] <= 1024 for k in CALLBACK_COUNT_FIELDS):
+            lifecycle_ok = (lifecycle_shape_ok and counts["scoped_attempts_returned"] == calls
+                            and counts["qualified_cancel_claims"] == claimed_returns)
+            if not lifecycle_ok:
+                returned = "LIFECYCLE_INVALID"
+            elif cs:
+                returned = "CLAIMED_SUCCESS"
+            elif success:
+                returned = "OTHER_ATTEMPT_SUCCESS"
+            elif ca:
+                returned = "CLAIMED_REQUEST_ABORTED"
+            elif co:
+                returned = "CLAIMED_OTHER_ERROR"
+            elif aborted:
+                returned = "UNCLAIMED_REQUEST_ABORTED"
+            elif other:
+                returned = "UNCLAIMED_OTHER_ERROR"
+            else:
+                returned = "NO_RETURN"
+    else:
+        returned = "MALFORMED"
+
+    if any(type(counts[k]) is not int or not 0 <= counts[k] <= CALLBACK_OBSERVATION_LIMIT
+           for k in CALLBACK_COUNT_FIELDS):
         callback = "MALFORMED"
     else:
-        buckets = ("unmatched_no_active_attempt", "unmatched_context",
-                   "unmatched_no_claim", "unmatched_attempt_serial")
+        buckets = ("unmatched_no_active_attempt", "unmatched_context", "unmatched_no_claim",
+                   "unmatched_attempt_serial", "unmatched_unsupported_dense_message",
+                   "unmatched_invalid_message_type")
         active = [name for name in buckets if counts[name]]
-        if sum(counts[k] for k in buckets) != counts["unmatched_cancel_callbacks"]:
+        matched = counts["matched_cancel_callbacks"]
+        unmatched = counts["unmatched_cancel_callbacks"]
+        observed = counts["observed_cancel_callbacks"]
+        distinct = counts["matched_cancel_attempts"]
+        carried = counts["claimed_return_cancel_callbacks"]
+        overflow = counts["callback_count_overflow"]
+        if (sum(counts[k] for k in buckets) != unmatched or observed != matched + unmatched
+                or distinct > matched or distinct > 2 or carried > matched or overflow > 1
+                or (overflow and observed != CALLBACK_OBSERVATION_LIMIT)):
             callback = "MALFORMED"
+        elif overflow:
+            callback = "OVERFLOW"
         elif len(active) > 1:
             callback = "UNMATCHED_MIXED"
         elif active:
             callback = active[0].upper()
-        elif counts["matched_cancel_callbacks"] == 0:
-            callback = "ZERO"
-        elif counts["matched_cancel_callbacks"] == 1:
-            callback = "EXACT_MATCH"
+        elif not lifecycle_shape_ok:
+            callback = "MALFORMED" if not lifecycle_valid else "LIFECYCLE_INVALID"
+        elif matched == 0:
+            callback = "ZERO" if distinct == carried == 0 else "MALFORMED"
+        elif (distinct != 1 or carried != matched or counts["qualified_cancel_claims"] != 1
+              or counts["scoped_attempts_started"] != 1 or counts["scoped_attempts_returned"] != 1):
+            callback = "LIFECYCLE_INVALID"
+        elif matched == 1:
+            callback = "MATCHED_SINGLE"
+        elif matched == 2:
+            callback = "MATCHED_DOUBLE"
         else:
-            callback = "DUPLICATE"
+            callback = "RESPONSE_LIMIT_EXCEEDED"
     return returned, callback
 
 
@@ -400,9 +505,9 @@ def validate_profile_metrics(row: dict, policy: str, size: int, cancel: bool) ->
             raise ValueError("native API must not claim CopyFile2 flags")
     else:
         returned, callback = classify_profile_count_evidence(counts)
-        if (returned == "MALFORMED" or callback == "MALFORMED"
-                or any(type(n) is not int or not 0 <= n <= 2 for n in counts.values())):
-            raise ValueError("invalid profile flag/return/callback evidence")
+        if (returned in {"MALFORMED", "LIFECYCLE_INVALID"}
+                or callback in {"MALFORMED", "LIFECYCLE_INVALID"}):
+            raise ValueError("invalid profile flag/return/callback/attempt evidence")
         requests = counts["default_requested_unbuffered"]
         removed = counts["policy_removed_unbuffered"]
         unbuffered = counts["calls_with_unbuffered"]
@@ -430,11 +535,16 @@ def validate_profile_metrics(row: dict, policy: str, size: int, cancel: bool) ->
                 raise ValueError("profile copy did not establish successful API policy")
         elif not cancel or row.get("outcome") != "cancelled" or successes != 0:
             raise ValueError("profile cancellation did not establish failed API attempt")
-        elif callback != "EXACT_MATCH":
-            raise ValueError("profile cancellation lacks exactly one matching native cancel callback")
-        elif (returned != "CLAIMED_REQUEST_ABORTED" or counts["request_aborted_returns"] != 1
-              or counts["other_error_returns"] != fallbacks):
-            raise ValueError("profile cancellation lacks exact claimed native REQUEST_ABORTED return")
+        elif callback not in MATCHED_CALLBACK_EVIDENCE:
+            raise ValueError("profile cancellation lacks one or two matching responses in one exact attempt")
+        elif (fallbacks != 0 or unbuffered + buffered != 1
+              or counts["scoped_attempts_started"] != 1 or counts["scoped_attempts_returned"] != 1
+              or counts["qualified_cancel_claims"] != 1 or counts["matched_cancel_attempts"] != 1
+              or counts["claimed_return_cancel_callbacks"] != counts["matched_cancel_callbacks"]
+              or counts["active_attempts_at_snapshot"] or counts["lifecycle_invalid"]
+              or returned != "CLAIMED_REQUEST_ABORTED" or counts["request_aborted_returns"] != 1
+              or counts["other_error_returns"] != 0):
+            raise ValueError("profile cancellation lacks one exact claimed native REQUEST_ABORTED return without fallback")
     if cancel and not done:
         latency = row.get("cancel_latency_seconds")
         progressed = row.get("cancel_progress_bytes")
@@ -610,10 +720,14 @@ def run_trial(session: Path, exe: Path, variant: str, name: str, cache: str, ind
             validate_profile_metrics(metrics, profile_policy, bytes_total, cancel)
         validate_complete(source, expected, dirs, deadline)
         landed = dest / "source"
+        exact_profile_cancel = profile_policy is not None and cancel and metrics.get("outcome") == "cancelled"
         if cancel:
-            if set(p.name for p in dest.iterdir()) - {"source"}:
-                raise ValueError("unexpected destination entry")
-            extra = validate_cancelled(landed, source, expected, dirs, deadline)
+            if exact_profile_cancel:
+                extra = validate_profile_cancelled_absence(dest, expected, dirs, deadline)
+            else:
+                if set(p.name for p in dest.iterdir()) - {"source"}:
+                    raise ValueError("unexpected destination entry")
+                extra = validate_cancelled(landed, source, expected, dirs, deadline)
             latency = metrics.get("cancel_latency_seconds")
             if metrics.get("outcome") == "cancelled" and isinstance(latency, (int, float)) and latency >= 0:
                 cancel_gate = "PASS" if latency <= 3.0 else "INVESTIGATE_SLOW_CANCEL"
@@ -628,7 +742,10 @@ def run_trial(session: Path, exe: Path, variant: str, name: str, cache: str, ind
                 raise ValueError("transfer did not finish or unexpected destination set")
             validate_complete(landed, expected, dirs, deadline)
             row = {**base, **metrics, "integrity": True}
-        cleanup_fixture(trial, session, nonce)
+        if exact_profile_cancel:
+            cleanup_fixture(trial, session, nonce, expected, deadline)
+        else:
+            cleanup_fixture(trial, session, nonce)
         return row
     except (OSError, ValueError, KeyError) as error:
         # Retain only the failed synthetic fixture for review; stop the suite.

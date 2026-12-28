@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hosted_profile_cancel_child as child
 import hosted_transfer_child as shared
 
-PREFIX = "ARKE_PROFILE_CANCEL_DIAGNOSTIC_V2 "
+PREFIX = "ARKE_PROFILE_CANCEL_DIAGNOSTIC_V3 "
 PARENT_STAGES = {
     "PARENT_GUARD", "PARENT_SCRATCH", "PARENT_INPUTS", "PARENT_ACCOUNT", "PARENT_ACL",
     "PARENT_PAYLOAD", "PARENT_ENVIRONMENT", "PARENT_COMMAND_LINE", "PARENT_LAUNCH",
@@ -57,7 +57,7 @@ def public_diagnostic(evidence, parent_return):
     """Reconstruct an allowlisted status. Never echo a raw file or exception."""
     shared.require(parent_return in {"succeeded", "failed"})
     result = {
-        "schema": 2, "gate": "STOPPED",
+        "schema": 3, "gate": "STOPPED",
         "parent_return": parent_return,
         "parent_stage": "PARENT_STAGE_UNAVAILABLE",
         "status": "NO_VALIDATED_STATUS",
