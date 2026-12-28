@@ -24,6 +24,8 @@ use super::{Com, perform_tracked, shell_item};
 use crate::error::PlatformError;
 use crate::types::{FileOp, OpOutcome, OpProgress};
 
+mod buffer_profile;
+
 const REPARSE: u32 = 0x400;
 const DRIVE_FIXED: u32 = 3;
 const MAX_BYTES: u64 = 2 << 30;
@@ -168,6 +170,7 @@ struct Probe {
     peak_commit: Option<u64>,
     cancel_at: Option<Instant>,
     cancellation_trigger: Option<&'static str>,
+    cancel_progress_bytes: Option<u64>,
 }
 
 impl Probe {
@@ -184,6 +187,7 @@ fn sample(
     ended: &AtomicBool,
     progress: &OpProgress,
     cancel: bool,
+    profile: Option<(&crate::windows::fast_copy::buffer_profile::Scope, u64)>,
 ) -> Probe {
     let mut stats = Probe::default();
     let mut last_memory = started.checked_sub(Duration::from_secs(1)).unwrap_or(started);
@@ -194,10 +198,18 @@ fn sample(
             last_memory = now;
         }
         if cancel && stats.cancel_at.is_none() {
-            let reporting = progress.work().done > 0
-                || progress.bytes.load(Ordering::Relaxed) > 0;
+            let (reporting, reported_bytes) = if let Some((scope, total)) = profile {
+                let observed_bytes = progress.bytes.load(Ordering::Relaxed);
+                // Directory/plan progress is not in-flight file data. Require
+                // partial bytes plus an outstanding exact scoped API attempt.
+                (observed_bytes > 0 && observed_bytes < total
+                    && scope.in_flight_progress(observed_bytes), Some(observed_bytes))
+            } else {
+                (progress.work().done > 0 || progress.bytes.load(Ordering::Relaxed) > 0, None)
+            };
             if reporting || now.duration_since(started) >= Duration::from_millis(750) {
                 stats.cancel_at = Some(now);
+                stats.cancel_progress_bytes = reported_bytes;
                 stats.cancellation_trigger = Some(if reporting { "reported_progress" } else { "preparation_deadline" });
                 progress.request_cancel();
             }
@@ -226,7 +238,7 @@ fn measure_disposable_transfer() {
     let before = cpu_ticks();
     let started = Instant::now();
     let (result, end, stats) = std::thread::scope(|scope| {
-        let sampler = scope.spawn(|| sample(started, &ended, &progress, cancel));
+        let sampler = scope.spawn(|| sample(started, &ended, &progress, cancel, None));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             if backend == "arke" {
                 perform_tracked(

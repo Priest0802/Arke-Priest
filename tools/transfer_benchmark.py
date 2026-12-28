@@ -34,6 +34,8 @@ BENCH_TEST_NAME = "windows::fileops::transfer_bench::measure_disposable_transfer
 # Rust 1.100 libtest serial pretty formatter emits this header without a newline.
 # A nocapture println can therefore begin immediately after that exact header.
 LIBTEST_RESULT_PREFIX = f"test {BENCH_TEST_NAME} ... " + RESULT_PREFIX
+PROFILE_TEST_NAME = "windows::fileops::transfer_bench::buffer_profile::measure_buffer_policy"
+PROFILE_SIZES = (255, 256, 257, 512, 1024)
 
 
 @dataclass(frozen=True)
@@ -43,6 +45,10 @@ class Spec:
 
 
 def workload(name: str) -> list[Spec]:
+    # Separate experimental profile sizes; ordinary smoke selection is unchanged.
+    if name.startswith("profile-") and name[8:] in {str(size) for size in PROFILE_SIZES}:
+        size = int(name[8:])
+        return [Spec(f"large-{size}m.bin", size * MIB)]
     if name == "large":
         return [Spec("large-512m.bin", 512 * MIB)]
     if name == "small":
@@ -267,13 +273,16 @@ def schedule(repeats: int, names: list[str], caches: list[str]) -> list[tuple[in
     return rows
 
 
-def parse_metrics(stdout: str) -> dict:
+def parse_metrics(stdout: str, *, test_name: str = BENCH_TEST_NAME) -> dict:
+    if test_name not in (BENCH_TEST_NAME, PROFILE_TEST_NAME):
+        raise ValueError("unexpected benchmark test name")
+    libtest_prefix = f"test {test_name} ... " + RESULT_PREFIX
     rows = []
     for line in stdout.splitlines():
         if line.startswith(RESULT_PREFIX):
             rows.append(line[len(RESULT_PREFIX):])
-        elif line.startswith(LIBTEST_RESULT_PREFIX):
-            rows.append(line[len(LIBTEST_RESULT_PREFIX):])
+        elif line.startswith(libtest_prefix):
+            rows.append(line[len(libtest_prefix):])
         elif RESULT_PREFIX in line:
             # Never accept a marker embedded in arbitrary output or another test.
             raise ValueError("unexpected benchmark result framing")
@@ -300,6 +309,64 @@ def parse_metrics(stdout: str) -> dict:
         raise ValueError("invalid benchmark duration")
     return row
 
+
+
+def validate_profile_metrics(row: dict, policy: str, size: int, cancel: bool) -> None:
+    if row.get("buffer_policy") != policy:
+        raise ValueError("profile policy mismatch")
+    counts = row.get("copyfile2")
+    paths = row.get("engine_paths")
+    done = row.get("outcome") == "done"
+    if policy == "native":
+        if counts is not None or paths != []:
+            raise ValueError("native API must not claim CopyFile2 flags")
+    else:
+        names = {"default_requested_unbuffered", "policy_removed_unbuffered",
+                 "calls_with_unbuffered", "calls_without_unbuffered",
+                 "successes_with_unbuffered", "successes_without_unbuffered", "fallback_attempts"}
+        if (type(counts) is not dict or set(counts) != names or
+                any(type(n) is not int or not 0 <= n <= 2 for n in counts.values())):
+            raise ValueError("invalid profile flag evidence")
+        requests = counts["default_requested_unbuffered"]
+        removed = counts["policy_removed_unbuffered"]
+        unbuffered = counts["calls_with_unbuffered"]
+        buffered = counts["calls_without_unbuffered"]
+        successes = counts["successes_with_unbuffered"] + counts["successes_without_unbuffered"]
+        fallbacks = counts["fallback_attempts"]
+        expected = int(size >= 256 * MIB)
+        first_unbuffered = expected if policy == "existing" else 0
+        if (paths != ["fast copy"] or requests != expected
+                or removed != (expected if policy == "buffered" else 0)
+                or unbuffered != first_unbuffered
+                or fallbacks > first_unbuffered
+                or buffered != 1 - first_unbuffered + fallbacks
+                or counts["successes_with_unbuffered"] > unbuffered
+                or counts["successes_without_unbuffered"] > buffered
+                or (fallbacks and counts["successes_with_unbuffered"])):
+            raise ValueError("profile did not establish exact fast-copy policy")
+        if done:
+            if successes != 1 or (fallbacks and not counts["successes_without_unbuffered"]):
+                raise ValueError("profile copy did not establish successful API policy")
+        elif not cancel or row.get("outcome") != "cancelled" or successes != 0:
+            raise ValueError("profile cancellation did not establish failed API attempt")
+    if cancel and not done:
+        latency = row.get("cancel_latency_seconds")
+        progressed = row.get("cancel_progress_bytes")
+        elapsed = row.get("elapsed_seconds")
+        if (policy == "native" or row.get("cancel_trigger") != "reported_progress"
+                or type(progressed) is not int or not 0 < progressed < size
+                or type(latency) not in (int, float) or not math.isfinite(latency)
+                or type(elapsed) not in (int, float) or not math.isfinite(elapsed)
+                or not 0 <= latency <= min(3.0, elapsed)):
+            raise ValueError("profile cancellation lacks bounded in-flight byte progress")
+    flush, total = row.get("flush_seconds"), row.get("api_plus_flush_seconds")
+    if cancel or not done:
+        if flush is not None or total is not None:
+            raise ValueError("cancel/failed profile must not report flush timing")
+    elif (type(flush) not in (float, int) or not math.isfinite(flush) or not 0 <= flush <= 180
+          or type(total) not in (float, int) or not math.isfinite(total)
+          or not math.isclose(total, row["elapsed_seconds"] + flush, rel_tol=1e-9, abs_tol=1e-9)):
+        raise ValueError("missing or invalid equal owned-file flush timing")
 
 def percentile(values: list[float], p: float) -> float:
     """Nearest-rank percentile. At fewer than 20 samples p95 is descriptive only."""
@@ -387,7 +454,16 @@ def checked_exe(path: str) -> Path:
 
 
 def run_trial(session: Path, exe: Path, variant: str, name: str, cache: str, index: int,
-              deadline: float, cancel: bool) -> dict:
+              deadline: float, cancel: bool, *, profile_policy: str | None = None) -> dict:
+    if profile_policy is not None:
+        if (os.environ.get("ARKE_BENCH_BUFFER_PROFILE") != "YES"
+                or profile_policy not in ("existing", "buffered", "native")
+                or (variant == "native") != (profile_policy == "native")
+                or not name.startswith("profile-")
+                or (cancel and variant == "native")):
+            raise ValueError("invalid separate buffer profile opt-in or arm")
+    elif name.startswith("profile-"):
+        raise ValueError("profile workload requires separate explicit opt-in")
     spec = workload(name)
     bytes_total = sum(s.size for s in spec)
     if shutil.disk_usage(session).free < 2 * bytes_total + (1 << 30) + len(spec) * 4096:
@@ -416,7 +492,12 @@ def run_trial(session: Path, exe: Path, variant: str, name: str, cache: str, ind
     env.update(ARKE_BENCH_FIXTURE=str(trial), ARKE_BENCH_NONCE=nonce,
                ARKE_BENCH_ENGINE=backend, ARKE_BENCH_MODE="cancel" if cancel else "copy",
                ARKE_BENCH_EXPECT_BYTES=str(bytes_total), ARKE_BENCH_EXPECT_FILES=str(len(spec)))
-    command = [str(exe), "--exact", BENCH_TEST_NAME,
+    test_name = BENCH_TEST_NAME
+    if profile_policy is not None:
+        test_name = PROFILE_TEST_NAME
+        base["buffer_policy"] = profile_policy
+        env["ARKE_BENCH_BUFFER_POLICY"] = profile_policy
+    command = [str(exe), "--exact", test_name,
                "--ignored", "--nocapture", "--test-threads=1"]
     log = session / (trial.name + ".log")
     try:
@@ -435,10 +516,12 @@ def run_trial(session: Path, exe: Path, variant: str, name: str, cache: str, ind
             raise ValueError(f"benchmark process exited {child.returncode}")
         if log.stat().st_size > 8 * MIB:
             raise ValueError("benchmark log larger than expected")
-        metrics = parse_metrics(log.read_text(encoding="utf-8", errors="replace"))
+        metrics = parse_metrics(log.read_text(encoding="utf-8", errors="replace"), test_name=test_name)
         if (metrics.get("backend") != backend or metrics.get("mode") != ("cancel" if cancel else "copy")
                 or metrics.get("bytes") != bytes_total or metrics.get("files") != len(spec)):
             raise ValueError("benchmark backend/mode/count mismatch")
+        if profile_policy is not None:
+            validate_profile_metrics(metrics, profile_policy, bytes_total, cancel)
         validate_complete(source, expected, dirs, deadline)
         landed = dest / "source"
         if cancel:

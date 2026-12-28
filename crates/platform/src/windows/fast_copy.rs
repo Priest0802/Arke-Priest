@@ -111,6 +111,9 @@ use windows::core::{HSTRING, Owned};
 use crate::types::{ItemFailure, OpProgress, Undo};
 use crate::windows::stuck_io::IoThreads;
 
+#[cfg(test)]
+pub(crate) mod buffer_profile;
+
 /// The setting, mirrored for the file operation threads.
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
@@ -1919,6 +1922,8 @@ pub(crate) fn copy_one(
     if size >= UNBUFFERED_FILE && no_buffering(size, same_refs_volume(src, dst)) {
         extra |= COPY_FILE_NO_BUFFERING;
     }
+    #[cfg(test)]
+    let extra = buffer_profile::policy(src, dst, extra);
     let extra = refused.allowed(extra, src, dst);
     let copied = copy_asking(src, dst, size, extra, chunks);
     match copied {
@@ -1931,6 +1936,8 @@ pub(crate) fn copy_one(
                 && !chunks.progress.cancel.load(Ordering::Relaxed)
                 && absent(dst) =>
         {
+            #[cfg(test)]
+            buffer_profile::fallback(src, dst);
             copy_asking(src, dst, size, COPYFILE_FLAGS(0), chunks)?;
             // Only now is it known that the flags were the reason.
             log::info!(
@@ -1968,11 +1975,28 @@ fn copy_asking(
         },
         pvCallbackContext: std::ptr::from_ref(chunks).cast_mut().cast(),
     };
+    #[cfg(test)]
+    let profile_paths = (src, dst);
     let src = HSTRING::from(src.as_os_str());
     let dst = HSTRING::from(dst.as_os_str());
-    // SAFETY: both strings are NUL-terminated; the parameters and the `Chunks` they point to
-    // outlive the call, which calls `on_chunk` only on this thread and before it returns.
-    unsafe { CopyFile2(&src, &dst, Some(&raw const params)) }
+    #[cfg(test)]
+    {
+        // SAFETY: both strings and params/context live through the call as below.
+        buffer_profile::begin_call(
+            profile_paths.0,
+            profile_paths.1,
+            chunks.progress.bytes.load(Ordering::Relaxed),
+        );
+        let result = unsafe { CopyFile2(&src, &dst, Some(&raw const params)) };
+        buffer_profile::call(profile_paths.0, profile_paths.1, flags, result.is_ok());
+        result
+    }
+    #[cfg(not(test))]
+    {
+        // SAFETY: both strings are NUL-terminated; the parameters and the `Chunks` they point to
+        // outlive the call, which calls `on_chunk` only on this thread and before it returns.
+        unsafe { CopyFile2(&src, &dst, Some(&raw const params)) }
+    }
 }
 
 /// `CopyFile2`'s progress callback for big files: adds the bytes of each finished chunk, waits
