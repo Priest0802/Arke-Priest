@@ -1,16 +1,16 @@
 # Review-only transfer calibration, not package/release/production deployment.
-name: Athena Windows standard-account transfer smoke
+name: Athena Windows standard-account pinned-Python transfer smoke
 
 on:
   push:
     branches:
-      - athena/transfer-standard-smoke
+      - athena/transfer-standard-smoke-python-path
 
 permissions:
   contents: read
 
 concurrency:
-  group: athena-transfer-standard-smoke-${{ github.ref }}
+  group: athena-transfer-standard-smoke-python-path-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -22,7 +22,7 @@ env:
 
 jobs:
   calibrate:
-    if: github.repository == 'Priest0802/Arke-Priest' && github.ref == 'refs/heads/athena/transfer-standard-smoke' && github.event.repository.private == false && github.event_name == 'push' && github.run_attempt == 1 && github.event.created == true && github.event.deleted == false && github.event.before == '0000000000000000000000000000000000000000'
+    if: github.repository == 'Priest0802/Arke-Priest' && github.ref == 'refs/heads/athena/transfer-standard-smoke-python-path' && github.event.repository.private == false && github.event_name == 'push' && github.run_attempt == 1 && github.event.created == true && github.event.deleted == false && github.event.before == '0000000000000000000000000000000000000000'
     runs-on: windows-latest
     timeout-minutes: 90
     defaults:
@@ -41,13 +41,14 @@ jobs:
           $base = '2de1f609ef5d36c3f3476fec4f1af8c7a0a2aa29'
           $upstream = 'cbfdc017cd677908ac17f17ef2affb103f664a15'
           $reviewed = '38370c785b5b389a8f9053acb64887877d973fdc'
+          $prior = '0cc9dbf2f66a817813eb454abf61552552cb8ac7'
           $expectedHarness = 'c87cd0decd756e2e59cfdc5bdd20ea623cf8b7c3edf5de8a7e5fee1d87128f22'
           $head = (git rev-parse HEAD).Trim()
           if ($LASTEXITCODE -ne 0 -or $head -ne $env:GITHUB_SHA) { throw "Checkout mismatch" }
           if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64') { throw "Expected hosted Windows x64" }
           $parents = @(git cat-file -p HEAD | Where-Object { $_ -match '^parent ' })
-          if ($parents.Count -ne 1 -or $parents[0] -ne "parent $reviewed") { throw "Expected sole reviewed smoke parent" }
-          git fetch --depth=1 --no-tags origin $base $upstream $reviewed
+          if ($parents.Count -ne 1 -or $parents[0] -ne "parent $prior") { throw "Expected sole reviewed failed-smoke parent" }
+          git fetch --depth=1 --no-tags origin $base $upstream $reviewed $prior
           if ($LASTEXITCODE -ne 0) { throw "Exact source commits unavailable" }
 
           $paths = @(
@@ -57,10 +58,10 @@ jobs:
             'tools/test_transfer_benchmark.py',
             'tools/transfer_benchmark.py'
           )
-          $expected = @('.github/workflows/athena-transfer-smoke.yml','tools/hosted_transfer_standard.ps1','tools/hosted_transfer_child.py','tools/test_hosted_transfer_child.py','docs/hosted-transfer-standard-account.md' | Sort-Object)
-          $actual = @(git diff --name-only $reviewed HEAD | Sort-Object)
+          $expected = @('.github/workflows/athena-transfer-smoke.yml','tools/hosted_transfer_standard.ps1','tools/hosted_python_selector.ps1','tools/test_hosted_python_selector.ps1','docs/hosted-transfer-standard-account.md' | Sort-Object)
+          $actual = @(git diff --name-only $prior HEAD | Sort-Object)
           if ($LASTEXITCODE -ne 0 -or (Compare-Object $expected $actual)) { throw "Unexpected branch changes" }
-          git diff --check $reviewed HEAD
+          git diff --check $prior HEAD
           if ($LASTEXITCODE -ne 0) { throw "Source diff whitespace check failed" }
 
           $evidence = Join-Path $env:GITHUB_WORKSPACE 'transfer-evidence'
@@ -84,7 +85,8 @@ jobs:
           @(
             "Arke candidate parent: $base",
             "Arke candidate harness commit: $reviewed",
-            "Standard-account workflow commit: $head",
+            "Previous standard-account workflow commit: $prior",
+            "Pinned-Python standard-account workflow commit: $head",
             "Upstream baseline: $upstream",
             "Harness SHA256: $((Get-FileHash -LiteralPath $patch -Algorithm SHA256).Hash)",
             "Runner: $env:RUNNER_OS $env:RUNNER_ARCH",
@@ -102,15 +104,21 @@ jobs:
       - name: Verify token state without changing it
         run: |
           $ErrorActionPreference = 'Stop'
-          python --version
-          if ($LASTEXITCODE -ne 0) { throw "Python unavailable" }
-          $admin = python -c "import sys;sys.path.insert(0,'tools');import transfer_benchmark as b;print('elevated' if b.windows_admin_token() else 'non-elevated')"
+          . tools/hosted_python_selector.ps1
+          & tools/test_hosted_python_selector.ps1
+          $python = Get-PinnedHostedPython -ToolCache $env:RUNNER_TOOL_CACHE
+          if ($python -isnot [string]) { throw "Pinned Python selection was not scalar" }
+          $pythonHash = (Get-FileHash -LiteralPath $python -Algorithm SHA256).Hash
+          "BENCH_PYTHON_EXE=$python" | Add-Content $env:GITHUB_ENV
+          "BENCH_PYTHON_SHA256=$pythonHash" | Add-Content $env:GITHUB_ENV
+          "Pinned Python version: 3.12.10 (x64); executable SHA256: $pythonHash" | Add-Content (Join-Path $env:BENCH_EVIDENCE 'provenance.txt')
+          $admin = & $python -I -S -B -c "import sys;sys.path.insert(0,'tools');import transfer_benchmark as b;print('elevated' if b.windows_admin_token() else 'non-elevated')"
           if ($LASTEXITCODE -ne 0 -or $admin -notin @('elevated','non-elevated')) { $admin = 'unknown' }
           "Initial default token: $admin" | Tee-Object -FilePath (Join-Path $env:BENCH_EVIDENCE 'token.txt')
           "BENCH_TOKEN=$admin" | Add-Content $env:GITHUB_ENV
-          python -m unittest discover -s tools -p test_transfer_benchmark.py -v 2>&1 | Tee-Object -FilePath (Join-Path $env:BENCH_EVIDENCE 'portable-tests.log')
+          & $python -m unittest discover -s tools -p test_transfer_benchmark.py -v 2>&1 | Tee-Object -FilePath (Join-Path $env:BENCH_EVIDENCE 'portable-tests.log')
           if ($LASTEXITCODE -ne 0) { throw "Harness portable tests failed" }
-          python -m unittest discover -s tools -p test_hosted_transfer_child.py -v 2>&1 | Tee-Object -FilePath (Join-Path $env:BENCH_EVIDENCE 'boundary-tests.log')
+          & $python -m unittest discover -s tools -p test_hosted_transfer_child.py -v 2>&1 | Tee-Object -FilePath (Join-Path $env:BENCH_EVIDENCE 'boundary-tests.log')
           if ($LASTEXITCODE -ne 0) { throw "Standard-account boundary tests failed" }
 
       - name: Install and verify pinned official Rust (no privileges changed)
@@ -170,14 +178,17 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:BENCH_TOKEN -ne 'elevated') { throw "Unexpected initial runner token; no account preparation" }
-          $python = (Get-Command python -CommandType Application).Source
+          . tools/hosted_python_selector.ps1
+          $python = Get-PinnedHostedPython -ToolCache $env:RUNNER_TOOL_CACHE
+          if ($python -isnot [string] -or $python -ine $env:BENCH_PYTHON_EXE -or
+              (Get-FileHash -LiteralPath $python -Algorithm SHA256).Hash -ne $env:BENCH_PYTHON_SHA256) { throw "Pinned Python preflight path/hash changed" }
           & tools/hosted_transfer_standard.ps1 -Python $python -Candidate $env:CANDIDATE_BENCH_EXE -Baseline $env:BASELINE_BENCH_EXE -Evidence $env:BENCH_EVIDENCE
 
       - name: Retain only reviewed source and diagnostic text (never binaries or fixtures)
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: athena-transfer-standard-smoke-source-evidence
+          name: athena-transfer-standard-smoke-python-path-source-evidence
           path: |
             transfer-evidence/*.txt
             transfer-evidence/*.log

@@ -8,6 +8,26 @@ harness (patch SHA-256 c87cd0decd756e2e59cfdc5bdd20ea623cf8b7c3edf5de8a7e5fee1d8
 candidate 2de1f609ef5d36c3f3476fec4f1af8c7a0a2aa29, original upstream
 cbfdc017cd677908ac17f17ef2affb103f664a15, Rust 1.100.0 and locked release builds.
 
+## Narrow follow-up after actual hosted failure
+
+Run [52196196035](https://github.com/Priest0802/Arke-Priest/actions/runs/52196196035)
+passed 20 portable tests and compiled both exact native release harnesses.
+It then stopped before entering the account helper: multiple Application
+results from Get-Command python yielded an array rather than a scalar path.
+No account or benchmark was launched; no timings exist. The failed branch is
+immutable. This local follow-up is a separate initial-creation-only branch
+`athena/transfer-standard-smoke-python-path`, solely parented to that failed
+remote commit 0cc9dbf2f66a817813eb454abf61552552cb8ac7. It pins the exact
+documented cached x64 Python 3.12.10 version from
+[the actual hosted image](https://github.com/actions/runner-images/blob/win25-vs2026/20261213.340/images/windows/Windows2025-VS2026-Readme.md).
+Require exactly one case-insensitive Application candidate matching the ordinary,
+plain path RUNNER_TOOL_CACHE/Python/3.12.10/x64/python.exe. Reject missing,
+duplicate, reparse, wrong-version/architecture or alternate paths; no download,
+search fallback, PATH reordering, or installing anything. Run eight pure selector
+cases and existing 20 portable tests before native compilation; recheck the same
+scalar exact path and executable SHA-256 after compilation and again before launching the isolated helper. All prior environment,
+account, output, timeout, and single-attempt protections remain unchanged.
+
 ## Supported approach and boundary
 
 GitHub documents that hosted Windows jobs normally run as administrators with

@@ -31,7 +31,7 @@ function BenchmarkExe([string]$Path) {
 
 # Parent scope is the disposable, public-fork standard hosted runner only.
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:GITHUB_REPOSITORY -ne 'Priest0802/Arke-Priest' -or
-    $env:GITHUB_REF -ne 'refs/heads/athena/transfer-standard-smoke' -or
+    $env:GITHUB_REF -ne 'refs/heads/athena/transfer-standard-smoke-python-path' -or
     $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64' -or
     $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_EVENT_NAME -ne 'push' -or
     $env:GITHUB_RUN_ATTEMPT -ne '1' -or $env:ARKE_HOSTED_STANDARD_OPT_IN -ne 'YES') {
@@ -50,15 +50,17 @@ if ($drive.DriveType -ne [IO.DriveType]::Fixed -or $drive.AvailableFreeSpace -lt
 }
 $pythonExe = ExactFile $Python
 $toolCache = OrdinaryPath $env:RUNNER_TOOL_CACHE $true
-if (-not $pythonExe.StartsWith($toolCache + '\', [StringComparison]::OrdinalIgnoreCase)) {
-    throw 'Python must be the existing machine-wide hosted tool-cache executable'
+$expectedPython = Join-Path $toolCache 'Python\3.12.10\x64\python.exe'
+if ($pythonExe -ine $expectedPython -or $pythonExe -ine $env:BENCH_PYTHON_EXE -or
+    (Get-FileHash -LiteralPath $pythonExe -Algorithm SHA256).Hash -ne $env:BENCH_PYTHON_SHA256) {
+    throw 'Python must be the exact reviewed pinned machine-wide hosted executable'
 }
 $sourceExe = @(BenchmarkExe $Candidate; BenchmarkExe $Baseline)
 if ($sourceExe[0] -eq $sourceExe[1]) { throw 'Distinct reviewed binaries required' }
 $sourceHarness = ExactFile (Join-Path $PSScriptRoot 'transfer_benchmark.py')
 $childScript = ExactFile (Join-Path $PSScriptRoot 'hosted_transfer_child.py')
 $pythonVersion = & $pythonExe -I -S -B -c 'import platform; print(platform.python_version())'
-if ($LASTEXITCODE -ne 0 -or $pythonVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Python version unverified' }
+if ($LASTEXITCODE -ne 0 -or $pythonVersion -cne '3.12.10') { throw 'Python version unverified' }
 $pwshExe = ExactFile (Join-Path $PSHOME 'pwsh.exe')
 @(
     "Python version: $pythonVersion",
