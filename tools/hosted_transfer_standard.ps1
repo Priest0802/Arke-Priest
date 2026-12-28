@@ -31,7 +31,7 @@ function BenchmarkExe([string]$Path) {
 
 # Parent scope is the disposable, public-fork standard hosted runner only.
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:GITHUB_REPOSITORY -ne 'Priest0802/Arke-Priest' -or
-    $env:GITHUB_REF -ne 'refs/heads/athena/transfer-standard-smoke-python-path' -or
+    $env:GITHUB_REF -ne 'refs/heads/athena/transfer-standard-smoke-diagnostic' -or
     $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64' -or
     $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_EVENT_NAME -ne 'push' -or
     $env:GITHUB_RUN_ATTEMPT -ne '1' -or $env:ARKE_HOSTED_STANDARD_OPT_IN -ne 'YES') {
@@ -67,7 +67,8 @@ $pwshExe = ExactFile (Join-Path $PSHOME 'pwsh.exe')
     "Python executable SHA256: $((Get-FileHash -LiteralPath $pythonExe -Algorithm SHA256).Hash)",
     "PowerShell version: $($PSVersionTable.PSVersion)",
     "PowerShell executable SHA256: $((Get-FileHash -LiteralPath $pwshExe -Algorithm SHA256).Hash)",
-    ".NET runtime version: $([Environment]::Version)"
+    ".NET runtime version: $([Environment]::Version)",
+    "Scratch filesystem family: $(if($drive.DriveFormat -in @('NTFS','ReFS')){$drive.DriveFormat}else{'OTHER'})"
 ) | Set-Content -LiteralPath (Join-Path $evidenceDir 'standard-tools.txt')
 $guid = [Guid]::NewGuid().ToString('N')
 $stage = Join-Path $runnerTemp ("arke-standard-smoke-$guid")
@@ -222,16 +223,24 @@ try {
     $statusPath = ExactFile (Join-Path $stage 'out\standard-status.txt')
     if ((Get-Item -LiteralPath $statusPath).Length -gt 64) { throw 'Unexpected status payload' }
     $status = [IO.File]::ReadAllText($statusPath)
-    if ($status -notin @('PASS_STANDARD_SMOKE','FAIL_ENVIRONMENT','FAIL_TOKEN','FAIL_HARNESS','FAIL_SCHEMA')) {
+    if ($status -notin @('PASS_STANDARD_SMOKE','FAIL_ENVIRONMENT','FAIL_TOKEN','FAIL_PREFLIGHT','FAIL_HARNESS','FAIL_SCHEMA')) {
         throw 'Unexpected status value'
     }
     $status | Set-Content -LiteralPath (Join-Path $evidenceDir 'standard-status.txt')
+    # Independently validate only fixed reason codes, flags and bounded counters.
+    # Do not publish stdout/stderr, raw fixture logs, arbitrary error text or paths.
+    $diagnostic = ExactFile (Join-Path $stage 'out\diagnostics.json')
+    if ((Get-Item -LiteralPath $diagnostic).Length -gt 16KB) { throw 'Oversize diagnostic evidence' }
+    $safeDiagnostic = & $pythonExe -I -S -B $childScript validate-diagnostic --input $diagnostic 2>$null
+    if ($LASTEXITCODE -ne 0 -or @($safeDiagnostic).Count -ne 1) { throw 'Independent diagnostic validation failed' }
+    $safeDiagnostic | Set-Content -LiteralPath (Join-Path $evidenceDir 'standard-diagnostics.json')
+    Get-Content -LiteralPath (Join-Path $evidenceDir 'standard-diagnostics.json')
     if ($worker.ExitCode -ne 0 -or $status -ne 'PASS_STANDARD_SMOKE') { throw "Standard-account smoke stopped: $status" }
     $report = ExactFile (Join-Path $stage 'out\private-report.json')
     if ((Get-Item -LiteralPath $report).Length -gt 1MB) { throw 'Oversize private report' }
     # Never publish arbitrary child output. Independently run only the pure schema
     # validator from the trusted source checkout and emit its allowlisted report.
-    $safe = & $pythonExe -I -S -B $childScript validate-only --input $report --harness $sourceHarness --candidate-hash $candidateHash --baseline-hash $baselineHash
+    $safe = & $pythonExe -I -S -B $childScript validate-only --input $report --harness $sourceHarness --candidate-hash $candidateHash --baseline-hash $baselineHash 2>$null
     if ($LASTEXITCODE -ne 0 -or @($safe).Count -ne 1) { throw 'Independent report validation failed' }
     $safe | Set-Content -LiteralPath (Join-Path $evidenceDir 'standard-smoke.json')
     # Ensure exact executable/source hashes survived the child and stage is still plain.

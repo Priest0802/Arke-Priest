@@ -28,6 +28,105 @@ cases and existing 20 portable tests before native compilation; recheck the same
 scalar exact path and executable SHA-256 after compilation and again before launching the isolated helper. All prior environment,
 account, output, timeout, and single-attempt protections remain unchanged.
 
+## Bounded diagnostic follow-up after pinned-Python run
+
+Run [52198662743](https://github.com/Priest0802/Arke-Priest/actions/runs/52198662743)
+passed exact Python selection, all 28 portable cases, both locked release
+builds/discovery, and the standard child exact environment/token checks. It
+then stopped with FAIL_HARNESS, a deliberately broad code that can cover a
+staged binary/path failure, harness spawn/nonzero exit, fixture generation,
+native process, engine, integrity, or cleanup. The raw synthetic log was never
+published; no specific cause, successful transfer count or timing is established.
+The ~30-second interval alone does not identify any of these branches.
+
+This local-only diagnostic proposal has the prior exact remote commit
+e6512d05e7b5c9f42a4f77f07997d0b99b6016e2 as sole parent, new creation-only
+first-attempt branch athena/transfer-standard-smoke-diagnostic. The concrete
+source-level protocol issue is separate from hypothetical COM/ACL/volume errors:
+[Rust 1.100.0 PrettyFormatter::write_test_name/write_test_start](https://github.com/rust-lang/rust/blob/1.100.0/library/test/src/formatters/pretty.rs)
+writes the exact serial test header without a newline. The benchmark invokes
+the named ignored test with --nocapture --test-threads=1; its println can
+therefore follow the exact header on the same line. The old Python parser
+requires the marker at column one, incorrectly rejecting such a result as
+missing, even on native exit 0. The private log from the failed run was not
+retained, so this is concrete source evidence of a defect, not proof of that
+run's root cause.
+
+The separate framing-only diff modifies only tools/transfer_benchmark.py and
+tools/test_transfer_benchmark.py. Accept bare output or the exact pinned named
+libtest header followed by the existing marker; refuse arbitrary/other test
+prefixes, duplicate records/fields, malformed/nonfinite JSON. No timing or
+copy logic changes, same exact test binary invocation. The revised common
+harness patch SHA-256 is
+5075d63530f30bd2e36135f0f95e79ed588f294976b28ec04a0bbd8795411b70
+(old c87cd0decd756e2e59cfdc5bdd20ea623cf8b7c3edf5de8a7e5fee1d87128f22).
+The Rust engine/test files, workload/order/cache choice, fixture/hash checks,
+copy timers and native API proxy are unchanged. Apply the identical revised
+patch to candidate and exact upstream; both paths use the same result parser.
+
+Actual local reproduction, using checksum-verified official Rust 1.100.0
+(commit 0ef1bc386) on disposable Linux cloud scratch, a print-only test with
+the identical ignored test module/name and no actual file operation:
+```rust
+#[cfg(test)]
+mod windows { pub mod fileops { pub mod transfer_bench {
+    #[test]
+    #[ignore]
+    fn measure_disposable_transfer() {
+        println!("{}", r#"ARKE_TRANSFER_BENCH_V1 {"schema":1,"outcome":"done","elapsed_seconds":1.0}"#);
+    }
+}}}
+```
+Compile with rustc +1.100.0 --test probe.rs and invoke:
+```text
+probe --exact windows::fileops::transfer_bench::measure_disposable_transfer --ignored --nocapture --test-threads=1
+```
+Observed output (synthetic data, not transfer timing):
+```text
+test windows::fileops::transfer_bench::measure_disposable_transfer ... ARKE_TRANSFER_BENCH_V1 {"schema":1,"outcome":"done","elapsed_seconds":1.0}
+ok
+```
+Native process exit 0 and 1 test passed; the old bare-only selection found 0
+result lines, while the corrected parser accepted the exact synthetic object.
+This reproduces the protocol defect with the pinned formatter, not the
+unpreserved hosted transfer failure.
+
+After actual token/environment checks, preflight under that same standard
+account verifies both protected staged binary SHA-256 values and ordinary
+paths; the exact TEMP root is fixed/local and matches unique work; disk reserve
+is still adequate; one tiny own marker is written, read, renamed and cleaned.
+Run only --list --ignored --exact for each staged executable (20-second limit)
+and require the exact test discovery line. It checks loader/path/access but
+does not execute the transfer test, create benchmark trials, invoke COM or
+establish performance. Preflight occurs outside the timed engine and may warm
+the executable/metadata cache; this is still as-generated diagnostic smoke,
+never cold-cache evidence. The existing 20-minute outer timeout is unchanged.
+
+Only if every preflight passes, launch the exact unchanged supervisor once.
+After return or failure, inspect at most bounded private JSONL/summary and
+one failed trial log from the single new synthetic session inside owned work;
+validate exact matched schedule prefix and count recorded, checksum-verified,
+failed and timed-out rows by candidate/baseline/native. Distinguish fixed
+reason codes for root/reserve/fixture I/O, binary/hash, discovery/timeout,
+supervisor launch/exit/timeout, native test nonzero exit, missing/invalid
+native metrics, engine error versus destination layout, inventory/SHA mismatch,
+and cleanup. Numeric process exit code and fixed native outcome are allowed;
+no raw log/error content, paths, fixture IDs, time samples or arbitrary text
+on failure. If the private diagnostic is unavailable/malformed, fail closed
+with a fixed diagnostic-source-invalid code and do not invent a cause.
+Parent independently validates the bounded diagnostic schema and all counters
+before publishing. Trusted parent records filesystem family (NTFS/ReFS/other)
+without publishing any path; GitHub announced its D: transition to ReFS, but
+it was not verified for the prior failed run.
+
+The previous native executables existed only on the destroyed hosted VM;
+reusing them would require a forbidden binary upload. A new separately
+approved run must compile each exact release harness once, then do both
+standard-account discoveries and the gated unchanged smoke in that same job.
+Do not run preflight-only and then rebuild for timing, or retry failure.
+This proposal is one additional bounded diagnostic attempt for review, not
+authorization for repeated blind retries.
+
 ## Supported approach and boundary
 
 GitHub documents that hosted Windows jobs normally run as administrators with

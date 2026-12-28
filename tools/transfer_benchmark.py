@@ -30,6 +30,10 @@ MAX_BYTES = 2 << 30
 MAX_FILES = 10_000
 REPARSE = 0x400
 RESULT_PREFIX = "ARKE_TRANSFER_BENCH_V1 "
+BENCH_TEST_NAME = "windows::fileops::transfer_bench::measure_disposable_transfer"
+# Rust 1.100 libtest serial pretty formatter emits this header without a newline.
+# A nocapture println can therefore begin immediately after that exact header.
+LIBTEST_RESULT_PREFIX = f"test {BENCH_TEST_NAME} ... " + RESULT_PREFIX
 
 
 @dataclass(frozen=True)
@@ -264,15 +268,35 @@ def schedule(repeats: int, names: list[str], caches: list[str]) -> list[tuple[in
 
 
 def parse_metrics(stdout: str) -> dict:
-    rows = [line[len(RESULT_PREFIX):] for line in stdout.splitlines()
-            if line.startswith(RESULT_PREFIX)]
+    rows = []
+    for line in stdout.splitlines():
+        if line.startswith(RESULT_PREFIX):
+            rows.append(line[len(RESULT_PREFIX):])
+        elif line.startswith(LIBTEST_RESULT_PREFIX):
+            rows.append(line[len(LIBTEST_RESULT_PREFIX):])
+        elif RESULT_PREFIX in line:
+            # Never accept a marker embedded in arbitrary output or another test.
+            raise ValueError("unexpected benchmark result framing")
     if len(rows) != 1:
         raise ValueError("expected exactly one benchmark result")
-    row = json.loads(rows[0])
-    if row.get("schema") != 1 or row.get("outcome") not in {"done", "cancelled", "error"}:
+
+    def unique(pairs):
+        values = {}
+        for key, value in pairs:
+            if key in values:
+                raise ValueError("duplicate benchmark result field")
+            values[key] = value
+        return values
+
+    def invalid_constant(_):
+        raise ValueError("nonfinite benchmark result number")
+
+    row = json.loads(rows[0], object_pairs_hook=unique, parse_constant=invalid_constant)
+    if (type(row) is not dict or type(row.get("schema")) is not int or row["schema"] != 1
+            or row.get("outcome") not in {"done", "cancelled", "error"}):
         raise ValueError("invalid benchmark result schema")
     elapsed = row.get("elapsed_seconds")
-    if not isinstance(elapsed, (float, int)) or not math.isfinite(elapsed) or elapsed <= 0:
+    if type(elapsed) not in (float, int) or not math.isfinite(elapsed) or elapsed <= 0:
         raise ValueError("invalid benchmark duration")
     return row
 
@@ -392,7 +416,7 @@ def run_trial(session: Path, exe: Path, variant: str, name: str, cache: str, ind
     env.update(ARKE_BENCH_FIXTURE=str(trial), ARKE_BENCH_NONCE=nonce,
                ARKE_BENCH_ENGINE=backend, ARKE_BENCH_MODE="cancel" if cancel else "copy",
                ARKE_BENCH_EXPECT_BYTES=str(bytes_total), ARKE_BENCH_EXPECT_FILES=str(len(spec)))
-    command = [str(exe), "--exact", "windows::fileops::transfer_bench::measure_disposable_transfer",
+    command = [str(exe), "--exact", BENCH_TEST_NAME,
                "--ignored", "--nocapture", "--test-threads=1"]
     log = session / (trial.name + ".log")
     try:

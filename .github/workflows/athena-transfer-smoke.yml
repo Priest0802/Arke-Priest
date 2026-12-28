@@ -1,16 +1,16 @@
 # Review-only transfer calibration, not package/release/production deployment.
-name: Athena Windows standard-account pinned-Python transfer smoke
+name: Athena Windows standard-account transfer diagnostic smoke
 
 on:
   push:
     branches:
-      - athena/transfer-standard-smoke-python-path
+      - athena/transfer-standard-smoke-diagnostic
 
 permissions:
   contents: read
 
 concurrency:
-  group: athena-transfer-standard-smoke-python-path-${{ github.ref }}
+  group: athena-transfer-standard-smoke-diagnostic-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -22,7 +22,7 @@ env:
 
 jobs:
   calibrate:
-    if: github.repository == 'Priest0802/Arke-Priest' && github.ref == 'refs/heads/athena/transfer-standard-smoke-python-path' && github.event.repository.private == false && github.event_name == 'push' && github.run_attempt == 1 && github.event.created == true && github.event.deleted == false && github.event.before == '0000000000000000000000000000000000000000'
+    if: github.repository == 'Priest0802/Arke-Priest' && github.ref == 'refs/heads/athena/transfer-standard-smoke-diagnostic' && github.event.repository.private == false && github.event_name == 'push' && github.run_attempt == 1 && github.event.created == true && github.event.deleted == false && github.event.before == '0000000000000000000000000000000000000000'
     runs-on: windows-latest
     timeout-minutes: 90
     defaults:
@@ -41,13 +41,13 @@ jobs:
           $base = '2de1f609ef5d36c3f3476fec4f1af8c7a0a2aa29'
           $upstream = 'cbfdc017cd677908ac17f17ef2affb103f664a15'
           $reviewed = '38370c785b5b389a8f9053acb64887877d973fdc'
-          $prior = '0cc9dbf2f66a817813eb454abf61552552cb8ac7'
-          $expectedHarness = 'c87cd0decd756e2e59cfdc5bdd20ea623cf8b7c3edf5de8a7e5fee1d87128f22'
+          $prior = 'e6512d05e7b5c9f42a4f77f07997d0b99b6016e2'
+          $expectedHarness = '5075d63530f30bd2e36135f0f95e79ed588f294976b28ec04a0bbd8795411b70'
           $head = (git rev-parse HEAD).Trim()
           if ($LASTEXITCODE -ne 0 -or $head -ne $env:GITHUB_SHA) { throw "Checkout mismatch" }
           if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64') { throw "Expected hosted Windows x64" }
           $parents = @(git cat-file -p HEAD | Where-Object { $_ -match '^parent ' })
-          if ($parents.Count -ne 1 -or $parents[0] -ne "parent $prior") { throw "Expected sole reviewed failed-smoke parent" }
+          if ($parents.Count -ne 1 -or $parents[0] -ne "parent $prior") { throw "Expected sole reviewed failed diagnostic-smoke parent" }
           git fetch --depth=1 --no-tags origin $base $upstream $reviewed $prior
           if ($LASTEXITCODE -ne 0) { throw "Exact source commits unavailable" }
 
@@ -58,7 +58,7 @@ jobs:
             'tools/test_transfer_benchmark.py',
             'tools/transfer_benchmark.py'
           )
-          $expected = @('.github/workflows/athena-transfer-smoke.yml','tools/hosted_transfer_standard.ps1','tools/hosted_python_selector.ps1','tools/test_hosted_python_selector.ps1','docs/hosted-transfer-standard-account.md' | Sort-Object)
+          $expected = @('.github/workflows/athena-transfer-smoke.yml','tools/hosted_transfer_standard.ps1','tools/hosted_transfer_child.py','tools/test_hosted_transfer_diagnostics.py','docs/hosted-transfer-standard-account.md','tools/transfer_benchmark.py','tools/test_transfer_benchmark.py' | Sort-Object)
           $actual = @(git diff --name-only $prior HEAD | Sort-Object)
           if ($LASTEXITCODE -ne 0 -or (Compare-Object $expected $actual)) { throw "Unexpected branch changes" }
           git diff --check $prior HEAD
@@ -72,7 +72,7 @@ jobs:
           $patch = Join-Path $evidence 'reviewed-harness.patch'
           git diff --no-ext-diff "--output=$patch" $base HEAD -- @paths
           if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $patch -PathType Leaf)) { throw "Harness patch generation failed" }
-          if ((Get-FileHash -LiteralPath $patch -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expectedHarness) { throw "Reviewed harness content changed" }
+          if ((Get-FileHash -LiteralPath $patch -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expectedHarness) { throw "Reviewed framing-corrected harness content changed" }
           git worktree add --detach $baseline $upstream
           if ($LASTEXITCODE -ne 0) { throw "Exact upstream worktree failed" }
           git -C $baseline apply --check $patch
@@ -120,6 +120,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Harness portable tests failed" }
           & $python -m unittest discover -s tools -p test_hosted_transfer_child.py -v 2>&1 | Tee-Object -FilePath (Join-Path $env:BENCH_EVIDENCE 'boundary-tests.log')
           if ($LASTEXITCODE -ne 0) { throw "Standard-account boundary tests failed" }
+          & $python -m unittest discover -s tools -p test_hosted_transfer_diagnostics.py -v 2>&1 | Tee-Object -FilePath (Join-Path $env:BENCH_EVIDENCE 'diagnostics-tests.log')
+          if ($LASTEXITCODE -ne 0) { throw "Standard-account diagnostics tests failed" }
 
       - name: Install and verify pinned official Rust (no privileges changed)
         run: |
@@ -188,12 +190,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: athena-transfer-standard-smoke-python-path-source-evidence
+          name: athena-transfer-standard-smoke-diagnostic-source-evidence
           path: |
             transfer-evidence/*.txt
             transfer-evidence/*.log
             transfer-evidence/*.jsonl
             transfer-evidence/standard-smoke.json
+            transfer-evidence/standard-diagnostics.json
             transfer-evidence/reviewed-harness.patch
           if-no-files-found: warn
           retention-days: 7

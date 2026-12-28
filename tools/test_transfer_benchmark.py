@@ -152,6 +152,33 @@ class Statistics(unittest.TestCase):
         self.assertEqual(b.percentile([1, 2, 3, 4, 5], .95), 5)
         self.assertEqual(b.percentile(list(range(1, 21)), .95), 19)
 
+    def test_exact_serial_libtest_nocapture_framing(self):
+        metric = {"schema": 1, "outcome": "done", "elapsed_seconds": 1.0}
+        payload = json.dumps(metric)
+        pretty = "running 1 test\r\ntest windows::fileops::transfer_bench::measure_disposable_transfer ... " + b.RESULT_PREFIX + payload + "\r\nok\r\n"
+        self.assertEqual(b.parse_metrics(pretty), metric)
+        self.assertEqual(b.parse_metrics("noise\n" + b.RESULT_PREFIX + payload), metric)
+
+    def test_reject_arbitrary_duplicate_or_malformed_framing(self):
+        payload = '{"schema":1,"outcome":"done","elapsed_seconds":1}'
+        bare = b.RESULT_PREFIX + payload
+        framed = b.LIBTEST_RESULT_PREFIX + payload
+        for invalid in (
+            "arbitrary " + bare,
+            "test wrong::name ... " + bare,
+            bare + "\n" + framed,
+            framed + "\n" + framed,
+            bare + "\narbitrary " + bare,
+            b.LIBTEST_RESULT_PREFIX + "{invalid",
+            b.LIBTEST_RESULT_PREFIX + "[]",
+            b.LIBTEST_RESULT_PREFIX + '{"schema":true,"outcome":"done","elapsed_seconds":1}',
+            b.LIBTEST_RESULT_PREFIX + '{"schema":1,"outcome":"done","elapsed_seconds":true}',
+            b.LIBTEST_RESULT_PREFIX + '{"schema":1,"schema":1,"outcome":"done","elapsed_seconds":1}',
+            b.LIBTEST_RESULT_PREFIX + '{"schema":1,"outcome":"done","elapsed_seconds":1,"cpu_seconds":NaN}',
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                b.parse_metrics(invalid)
+
     def test_gate_distinguishes_smoke_regression_and_incomplete(self):
         def rows(n, candidate):
             return [{"kind": "copy", "workload": "large", "cache": "as-generated",
