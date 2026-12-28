@@ -34,12 +34,12 @@ def build_script():
 
 
 class Classifier(unittest.TestCase):
-    def run_case(self, rows, stderr="", code=101):
+    def run_case(self, rows, stderr="", code=101, *, typecheck=False):
         with tempfile.TemporaryDirectory() as t:
             a,b=Path(t)/"messages.jsonl",Path(t)/"stderr.log"
             a.write_text("".join(json.dumps(x)+"\n" if type(x)!=str else x+"\n" for x in rows),encoding="utf-8")
             b.write_text(stderr,encoding="utf-8")
-            return d.classify(a,b,code)
+            return d.classify(a,b,code,typecheck=typecheck)
 
     def test_coded_lint_uncoded_exact_and_no_raw(self):
         r=self.run_case([message("E0308"),message("unused_must_use"),
@@ -136,6 +136,41 @@ class Classifier(unittest.TestCase):
         r=self.run_case([artifact(),{"reason":"build-finished","success":True},build_script()],code=0)
         self.assertEqual(r["gate"],"STOPPED")
         self.assertEqual(r["json_rejected"],1)
+
+    def test_typecheck_requires_exact_metadata_only_and_distinct_classification(self):
+        a=artifact()
+        a["executable"]=None
+        a["filenames"]=["C:\\PRIVATE\\libarke_platform-a.rmeta"]
+        finish={"reason":"build-finished","success":True}
+        r=self.run_case([a,finish],code=0,typecheck=True)
+        self.assertEqual(r["gate"],"TYPECHECKED_ONLY")
+        self.assertEqual(r["classification"],"TYPECHECK_DIAGNOSTIC_ONLY")
+        self.assertEqual(r["platform_test_metadata"],1)
+        self.assertEqual(r["platform_test_artifacts"],0)
+        self.assertNotIn("PRIVATE",json.dumps(r))
+        self.assertEqual(self.run_case([a,finish],code=0)["gate"],"STOPPED")
+        self.assertEqual(self.run_case([artifact(),finish],code=0,typecheck=True)["gate"],"STOPPED")
+
+    def test_typecheck_no_false_pass_from_extra_wrong_artifact_or_partial(self):
+        a={**artifact(),"executable":None,"filenames":["C:\\PRIVATE\\one.rmeta"]}
+        finish={"reason":"build-finished","success":True}
+        for rows in ([a],[finish],[a,a,finish],[a,finish,artifact()],
+                     [{**a,"filenames":[]},finish],
+                     [{**a,"filenames":["x.rmeta","x.exe"]},finish],
+                     [{**a,"filenames":["x.rlib"]},finish],
+                     [{**a,"target":target("other")},finish],
+                     [a,message("E0308"),finish]):
+            with self.subTest(rows=rows):
+                self.assertEqual(self.run_case(rows,code=0,typecheck=True)["gate"],"STOPPED")
+        self.assertEqual(self.run_case([a,finish],code=101,typecheck=True)["gate"],"STOPPED")
+
+    def test_typecheck_error_category_distinct_with_no_artifact(self):
+        r=self.run_case([message("E0382"),{"reason":"build-finished","success":False}],
+                        code=101,typecheck=True)
+        self.assertEqual(r["classification"],"TYPECHECK_DIAGNOSTIC_ONLY")
+        self.assertEqual(r["rustc_codes"],["E0382"])
+        self.assertEqual(r["platform_test_metadata"],0)
+        self.assertEqual(r["gate"],"STOPPED")
 
     def test_bounds_missing_and_symlink_fail_closed(self):
         with tempfile.TemporaryDirectory() as t:

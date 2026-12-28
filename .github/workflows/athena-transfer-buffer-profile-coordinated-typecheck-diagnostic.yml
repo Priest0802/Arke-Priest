@@ -1,0 +1,286 @@
+# Review-only candidate metadata type-check with bounded diagnostics. No target codegen/link or test execution.
+name: Athena Windows coordinated type-check diagnostic only
+
+on:
+  push:
+    branches:
+      - athena/transfer-buffer-profile-coordinated-typecheck-diagnostic
+
+permissions:
+  contents: read
+
+concurrency:
+  group: athena-transfer-buffer-profile-coordinated-typecheck-diagnostic-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld
+  CARGO_BUILD_JOBS: 2
+  ARKE_CHANNEL: dev
+  ARKE_RELEASES_REPO: ""
+  ARKE_BENCH_DISPOSABLE_VM: "NO"
+  ARKE_BENCH_BUFFER_PROFILE: "NO"
+  ARKE_HOSTED_STANDARD_OPT_IN: "NO"
+  ARKE_PROFILE_CANCEL_OPT_IN: "NO"
+  ARKE_PROFILE_POSTVERIFY_FIXTURE_OPT_IN: "NO"
+  ARKE_BENCH_COORDINATED_CANCEL: "NO"
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  compile:
+    if: github.repository == 'Priest0802/Arke-Priest' && github.ref == 'refs/heads/athena/transfer-buffer-profile-coordinated-typecheck-diagnostic' && github.event.repository.private == false && github.event_name == 'push' && github.run_attempt == 1 && github.event.created == true && github.event.deleted == false && github.event.before == '0000000000000000000000000000000000000000'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Refuse anything except a standard GitHub-hosted Windows x64 runner
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {
+            throw 'Expected the standard GitHub-hosted Windows x64 runner; no checkout or setup performed'
+          }
+
+      - name: Check out reviewed isolated branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Verify exact unchanged reviewed coordinated source and diagnostic scope
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $candidate = '2de1f609ef5d36c3f3476fec4f1af8c7a0a2aa29'
+          $upstream = 'cbfdc017cd677908ac17f17ef2affb103f664a15'
+          $parent = '4de5ca9f2e53182161ccbb5b54896398b1840a6e'
+          $compileParent = 'dc42efd7b0f3d4626e75e2dcb3fa5532415edd7e'
+          $coordParent = 'c8f23c45f0311585f6335eb13d200a37efb670b1'
+          $profileParent = '4ef9369274a32f2fceeb7f08f8be82a9ee4d6f74'
+          $expectedCoordinated = '7242ca5d038709f79ab23e0148c2e44c5607c106271bbae419d9bd32899b0400'
+          $expectedProfile = 'e74285458130ccd867a2085e9c3abd1201a5730943e6a62b1db848bf98d66855'
+          $expectedCommon = '1c8a7ef84c331670b6a480c2a32ce8c08c6bab618047eaa2c4377518da5988ae'
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Checkout mismatch' }
+          if ($env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Expected hosted Windows x64' }
+          $parents = @(git cat-file -p HEAD | Where-Object { $_ -match '^parent ' })
+          if ($parents.Count -ne 1 -or $parents[0] -cne "parent $parent") { throw 'Unexpected source parent' }
+          git fetch --depth=1 --no-tags origin $candidate $upstream $parent $profileParent $coordParent $compileParent
+          if ($LASTEXITCODE -ne 0) { throw 'Exact source commits unavailable' }
+          $profile = @(
+            'crates/platform/src/windows/fast_copy.rs',
+            'crates/platform/src/windows/fast_copy/buffer_profile.rs',
+            'docs/hosted-profile-cancel-same-attempt-v3.md',
+            'docs/transfer-buffer-profile.md',
+            'tools/hosted_profile_cancel_child.py',
+            'tools/hosted_profile_cancel_visibility.py',
+            'tools/test_hosted_profile_cancel_child.py',
+            'tools/test_hosted_profile_cancel_visibility.py',
+            'tools/test_transfer_buffer_profile.py',
+            'tools/transfer_benchmark.py',
+            'tools/transfer_buffer_profile.py'
+          )
+          $coordinated = @(
+            'crates/platform/src/windows/fast_copy.rs',
+            'crates/platform/src/windows/fast_copy/buffer_profile.rs',
+            'crates/platform/src/windows/fast_copy/buffer_profile/coord_runtime.rs',
+            'crates/platform/src/windows/fast_copy/buffer_profile/coordination.rs',
+            'crates/platform/src/windows/fileops/transfer_bench/buffer_profile.rs',
+            'docs/coordinated-native-cancellation-source.md',
+            'tools/coordinated_cancel_protocol.py',
+            'tools/test_coordinated_cancel_protocol.py',
+            'tools/transfer_benchmark.py'
+          )
+          $expected = @(@(
+            '.github/workflows/athena-transfer-buffer-profile-coordinated-typecheck-diagnostic.yml',
+            'tools/hosted_coordinated_compile_diagnostic.py',
+            'tools/test_hosted_coordinated_compile_diagnostic.py'
+          ) | Sort-Object)
+          $actual = @(git diff --name-only $parent HEAD | Sort-Object)
+          if ($LASTEXITCODE -ne 0 -or (Compare-Object $expected $actual -CaseSensitive)) { throw 'Unexpected changed-file scope' }
+          git diff --check $parent HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Source diff whitespace check failed' }
+          $common = @(
+            'crates/platform/src/windows/fast_copy.rs',
+            'crates/platform/src/windows/fast_copy/buffer_profile.rs',
+            'crates/platform/src/windows/fileops.rs',
+            'crates/platform/src/windows/fileops/transfer_bench.rs',
+            'crates/platform/src/windows/fileops/transfer_bench/buffer_profile.rs',
+            'crates/platform/src/windows/fileops/transfer_bench/profile_cancel_gate.rs',
+            'docs/fork-transfer-benchmark.md',
+            'docs/transfer-buffer-profile.md',
+            'tools/test_transfer_benchmark.py',
+            'tools/test_transfer_buffer_profile.py',
+            'tools/transfer_benchmark.py',
+            'tools/transfer_buffer_profile.py'
+          )
+          $scratch = Join-Path $env:RUNNER_TEMP ("arke-coordinated-typecheck-diagnostic-" + $env:GITHUB_RUN_ID + "-" + $env:GITHUB_RUN_ATTEMPT)
+          if (Test-Path -LiteralPath $scratch) { throw 'Scratch must be new' }
+          New-Item -ItemType Directory -Path $scratch | Out-Null
+          $profilePatch = Join-Path $scratch 'reviewed-profile.patch'
+          $commonPatch = Join-Path $scratch 'reviewed-common.patch'
+          $coordinatedPatch = Join-Path $scratch 'reviewed-coordinated.patch'
+          # git writes its own bytes, avoiding PowerShell encoding/newline translation.
+          git diff --no-ext-diff --binary --full-index "--output=$profilePatch" $profileParent $coordParent -- @profile
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $profilePatch -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expectedProfile) { throw 'Reviewed profile source hash mismatch' }
+          git diff --no-ext-diff --binary --full-index "--output=$commonPatch" $candidate $coordParent -- @common
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $commonPatch -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expectedCommon) { throw 'Reviewed common source hash mismatch' }
+          git diff --no-ext-diff --binary --full-index "--output=$coordinatedPatch" $coordParent $compileParent -- @coordinated
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $coordinatedPatch -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expectedCoordinated) { throw 'Reviewed coordinated source hash mismatch' }
+          $hashes = @{
+            'hosted_coordinated_compile_diagnostic.py' = 'fbb7b12c9fbc00311eb990311ad9cde2552a091b4c20dabe49d8016eb36945f4'
+            'test_hosted_coordinated_compile_diagnostic.py' = '4428d37cc6349d70b079fe2ba98cbfb91579c156a3173b10fe3da1fdfb0e162c'
+            'hosted_python_selector.ps1' = 'acf92ef1c09dc5e9a803da27af1b27d91997f6f823f852ed13b6ca81ab86eea1'
+            'test_hosted_python_selector.ps1' = 'e395146301b378fd1ca11f49bf08f3081a124bc013aa6ccd7177f4a8f26a97ea'
+          }
+          foreach ($name in $hashes.Keys) {
+            $item = Get-Item -LiteralPath (Join-Path 'tools' $name) -Force
+            if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $hashes[$name]) { throw 'Reviewed diagnostic script hash mismatch' }
+          }
+          Write-Host 'Exact previous profile/common/coordinated source hashes and typecheck-only three-path scope verified.'
+          "PROFILE_SCRATCH=$scratch" | Add-Content -LiteralPath $env:GITHUB_ENV
+
+      - name: Pinned Python and pure diagnostic tests only
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          . tools/hosted_python_selector.ps1
+          $selector = @(& tools/test_hosted_python_selector.ps1)
+          if ($selector.Count -ne 1 -or $selector[0] -cne '8 pure Python selector cases passed') { throw 'Portable selector result mismatch' }
+          $python = Get-PinnedHostedPython -ToolCache $env:RUNNER_TOOL_CACHE
+          if ($python -isnot [string]) { throw 'Pinned Python not scalar' }
+          $pythonHash = (Get-FileHash -LiteralPath $python -Algorithm SHA256).Hash
+          $log = Join-Path $env:PROFILE_SCRATCH 'diagnostic-tests.log'
+          & $python -I -S -B -m unittest discover -s tools -p 'test_hosted_coordinated_compile_diagnostic.py' *> $log
+          $exit = $LASTEXITCODE
+          $text = Get-Content -LiteralPath $log -Raw
+          if ($exit -ne 0 -or $text -notmatch '(?m)^Ran 13 tests? in [0-9.]+s\r?$' -or $text -notmatch '(?m)^OK\r?$') { throw 'Diagnostic pure checks failed' }
+          "BENCH_PYTHON_EXE=$python" | Add-Content -LiteralPath $env:GITHUB_ENV
+          "BENCH_PYTHON_SHA256=$pythonHash" | Add-Content -LiteralPath $env:GITHUB_ENV
+          Write-Host 'Selector 8/8 and fixed diagnostic classifier 13/13 passed.'
+
+      - name: Verify pinned Rust toolchain
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          rustup toolchain install 1.100.0 --profile minimal --target x86_64-pc-windows-msvc *> (Join-Path $env:PROFILE_SCRATCH 'rustup.log')
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Rust installation failed' }
+          $rust = @(rustc +1.100.0 --version --verbose)
+          if ($LASTEXITCODE -ne 0 -or $rust[0] -notmatch '^rustc 1\.100\.0 ' -or ($rust -join "`n") -notmatch '(?m)^host: x86_64-pc-windows-msvc$') { throw 'Rust host/version mismatch' }
+          $cargo = @(cargo +1.100.0 --version)
+          if ($LASTEXITCODE -ne 0 -or $cargo.Count -ne 1 -or $cargo[0] -notmatch '^cargo 1\.100\.0 ') { throw 'Cargo version mismatch' }
+          'Pinned Rust/Cargo 1.100.0, x86_64-pc-windows-msvc verified.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+
+      - name: Candidate locked Windows-target metadata type-check only with fixed diagnostics
+        timeout-minutes: 25
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $variant = 'candidate'
+          $expectedLock = 'd3f8dd1f491422087e52ad159a3880fa70a5cb4b38c2adde11e0ece43e9e7253'
+          if (!(Select-String -LiteralPath rust-toolchain.toml -Pattern 'channel\s*=\s*"1\.100\.0"' -Quiet)) { throw 'Unexpected pinned source toolchain' }
+          $lockHash = (Get-FileHash -LiteralPath Cargo.lock -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($lockHash -cne $expectedLock) { throw 'Candidate lock mismatch' }
+          $env:CARGO_TARGET_DIR = Join-Path $env:PROFILE_SCRATCH "$variant-target"
+          $metadata = cargo +1.100.0 metadata --locked --no-deps --format-version 1 2> (Join-Path $env:PROFILE_SCRATCH "$variant-metadata.log")
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate locked metadata failed' }
+          $meta = $metadata | ConvertFrom-Json -Depth 30
+          if (@($meta.packages | Where-Object name -eq 'arke-platform').Count -ne 1) { throw 'Candidate platform package mismatch' }
+          $messages = Join-Path $env:PROFILE_SCRATCH "$variant-build.jsonl"
+          $buildLog = Join-Path $env:PROFILE_SCRATCH "$variant-build.log"
+          if ((Test-Path -LiteralPath $messages) -or (Test-Path -LiteralPath $buildLog)) { throw 'Unexpected compile log collision' }
+          # Distinct Cargo check --release --tests preserves release cfg and lock
+          # but emits target metadata instead of a linked executable. No test run.
+          cargo +1.100.0 check --locked --release --tests --target x86_64-pc-windows-msvc -p arke-platform --message-format=json-render-diagnostics 1> $messages 2> $buildLog
+          $cargoExit = $LASTEXITCODE
+          if ((Get-FileHash -LiteralPath Cargo.lock -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expectedLock) { throw 'Candidate lock changed' }
+          . tools/hosted_python_selector.ps1
+          $python = Get-PinnedHostedPython -ToolCache $env:RUNNER_TOOL_CACHE
+          if ($python -isnot [string] -or $python -ine $env:BENCH_PYTHON_EXE -or
+              (Get-FileHash -LiteralPath $python -Algorithm SHA256).Hash -cne $env:BENCH_PYTHON_SHA256) { throw 'Pinned Python identity mismatch' }
+          $record = @(& $python -I -S -B tools/hosted_coordinated_compile_diagnostic.py --typecheck-only --messages $messages --stderr $buildLog --cargo-exit $cargoExit 2>$null)
+          $parserExit = $LASTEXITCODE
+          $prefix = 'ARKE_COORDINATED_TYPECHECK_DIAGNOSTIC_V1 '
+          $fixedFailure = $prefix + '{"schema":1,"classification":"TYPECHECK_DIAGNOSTIC_ONLY","gate":"STOPPED","input":"VALIDATOR_UNAVAILABLE"}'
+          if ($record.Count -ne 1 -or $record[0] -isnot [string] -or
+              !$record[0].StartsWith($prefix,[StringComparison]::Ordinal) -or
+              $record[0].Length -gt 4096 -or $parserExit -notin @(0,2)) {
+            Write-Host $fixedFailure
+            throw 'Fixed diagnostic unavailable; no retry'
+          }
+          # Validate the hashed parser's fixed record before emitting anything.
+          try {
+            # JsonDocument enumerates all properties, including duplicates.
+            # Reject shadowed values BEFORE ConvertFrom-Json can collapse them.
+            $payloadText = $record[0].Substring($prefix.Length)
+            $document = [System.Text.Json.JsonDocument]::Parse([string]$payloadText)
+            try {
+              if ($document.RootElement.ValueKind -ne [System.Text.Json.JsonValueKind]::Object) { throw 'Fixed payload is not an object' }
+              $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+              foreach ($property in $document.RootElement.EnumerateObject()) {
+                if (!$seen.Add($property.Name)) { throw 'Duplicate fixed property' }
+              }
+            } finally { $document.Dispose() }
+            $safe = $payloadText | ConvertFrom-Json -AsHashtable -Depth 8
+            $fields = @('schema','classification','gate','cargo_return','input','json_records','json_rejected',
+              'compiler_errors','coded_errors','lint_errors','uncoded_errors','other_code_errors','platform_error_records',
+              'rustc_codes','lint_codes','compiler_categories','stderr_categories','stderr_error_lines','build_finished','platform_test_artifacts','platform_test_metadata')
+            if ($null -eq $safe -or (Compare-Object @($fields | Sort-Object) @($safe.Keys | Sort-Object) -CaseSensitive)) { throw 'Fixed schema mismatch' }
+            $expectedReturn = if ($cargoExit -eq 0) { 'success' } else { 'failure' }
+            if (($safe.schema -isnot [int] -and $safe.schema -isnot [long]) -or $safe.schema -ne 1 -or
+              @('classification','gate','cargo_return','input','build_finished' | Where-Object { $safe[$_] -isnot [string] }).Count -ne 0 -or
+              $safe.classification -cne 'TYPECHECK_DIAGNOSTIC_ONLY' -or
+              $safe.gate -cnotin @('TYPECHECKED_ONLY','STOPPED') -or $safe.cargo_return -cne $expectedReturn -or
+              $safe.input -cnotin @('VALIDATED','PARTIAL_JSON_REJECTED','MISSING_CHANGED_INVALID_OR_LIMIT') -or
+              $safe.build_finished -cnotin @('SUCCESS','FAILURE','UNKNOWN')) { throw 'Fixed enum mismatch' }
+            foreach ($key in @('json_records','json_rejected','compiler_errors','coded_errors','lint_errors',
+              'uncoded_errors','other_code_errors','platform_error_records','stderr_error_lines','platform_test_artifacts','platform_test_metadata')) {
+                $value = $safe[$key]
+                if (($value -isnot [int] -and $value -isnot [long]) -or $value -lt 0 -or $value -gt 100000) { throw 'Fixed count mismatch' }
+            }
+            $allowedLints = @('unused_must_use','unsafe_op_in_unsafe_fn','unfulfilled_lint_expectations','unused_imports',
+              'unused_variables','unused_mut','unused_assignments','unreachable_code','unreachable_pub','private_interfaces',
+              'private_bounds','missing_docs','dead_code','unused_lifetimes','redundant_lifetimes','trivial_numeric_casts','unit_bindings')
+            $compilerCategories = @('LINK_DIAGNOSTIC','MACRO_DIAGNOSTIC','TARGET_DIAGNOSTIC','RESOURCE_DIAGNOSTIC','MUST_USE_DIAGNOSTIC','OTHER_COMPILER_ERROR')
+            $stderrCategories = @('DEPENDENCY_FETCH','NETWORK','LOCKED_RESOLUTION','CUSTOM_BUILD','HOST_TOOLCHAIN',
+              'LINK','RESOURCE','PROCESS_EXIT','RUSTC_ABORT','UNCLASSIFIED_FAILURE')
+            foreach ($key in @('rustc_codes','lint_codes','compiler_categories','stderr_categories')) {
+                if ($safe[$key] -isnot [array] -or @($safe[$key]).Count -gt 32) { throw 'Fixed array mismatch' }
+                foreach ($value in $safe[$key]) {
+                    if ($value -isnot [string] -or
+                        ($key -eq 'rustc_codes' -and $value -cnotmatch '^E[0-9]{4}$') -or
+                        ($key -eq 'lint_codes' -and $value -cnotin $allowedLints) -or
+                        ($key -eq 'compiler_categories' -and $value -cnotin $compilerCategories) -or
+                        ($key -eq 'stderr_categories' -and $value -cnotin $stderrCategories)) { throw 'Fixed category mismatch' }
+                }
+            }
+            if (($safe.gate -ceq 'TYPECHECKED_ONLY') -ne ($parserExit -eq 0) -or
+                ($safe.gate -ceq 'TYPECHECKED_ONLY' -and ($cargoExit -ne 0 -or $safe.input -cne 'VALIDATED' -or
+                 $safe.compiler_errors -ne 0 -or $safe.json_rejected -ne 0 -or $safe.build_finished -cne 'SUCCESS' -or
+                 $safe.platform_test_artifacts -ne 0 -or $safe.platform_test_metadata -ne 1 -or $safe.stderr_error_lines -ne 0))) { throw 'Fixed result mismatch' }
+            # Reconstruct each validated scalar and array from its exact type
+            # and allowlist. Never output the original parser string.
+            $public = [ordered]@{
+                schema=1; classification='TYPECHECK_DIAGNOSTIC_ONLY'
+                gate=[string]$safe.gate; cargo_return=[string]$safe.cargo_return; input=[string]$safe.input
+                json_records=[long]$safe.json_records; json_rejected=[long]$safe.json_rejected
+                compiler_errors=[long]$safe.compiler_errors; coded_errors=[long]$safe.coded_errors
+                lint_errors=[long]$safe.lint_errors; uncoded_errors=[long]$safe.uncoded_errors
+                other_code_errors=[long]$safe.other_code_errors; platform_error_records=[long]$safe.platform_error_records
+                rustc_codes=[string[]]$safe.rustc_codes; lint_codes=[string[]]$safe.lint_codes
+                compiler_categories=[string[]]$safe.compiler_categories; stderr_categories=[string[]]$safe.stderr_categories
+                stderr_error_lines=[long]$safe.stderr_error_lines; build_finished=[string]$safe.build_finished
+                platform_test_artifacts=[long]$safe.platform_test_artifacts
+                platform_test_metadata=[long]$safe.platform_test_metadata
+            }
+            $publicRecord = $prefix + ($public | ConvertTo-Json -Compress -Depth 4)
+          } catch {
+            Write-Host $fixedFailure
+            throw 'Fixed typecheck diagnostic rejected; no retry'
+          }
+          Write-Host $publicRecord
+          $publicRecord | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          if ($cargoExit -ne 0 -or $parserExit -ne 0) { throw 'Candidate typecheck stopped; no retry or native test' }
+          'Candidate test metadata typechecked only; no target codegen/link, executable, native test or baseline build.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY

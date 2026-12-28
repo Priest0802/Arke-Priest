@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 PREFIX = "ARKE_COORDINATED_COMPILE_DIAGNOSTIC_V1 "
+TYPECHECK_PREFIX = "ARKE_COORDINATED_TYPECHECK_DIAGNOSTIC_V1 "
 MAX_JSON = 128 << 20
 MAX_STDERR = 16 << 20
 MAX_LINE = 2 << 20
@@ -146,8 +147,8 @@ def message_shape(r):
                             and (code["explanation"] is None or type(code["explanation"]) is str))
 
 
-def fixed_base(exit_code):
-    return {"schema":1, "classification":"COMPILE_DIAGNOSTIC_ONLY",
+def fixed_base(exit_code, typecheck=False):
+    out = {"schema":1, "classification":"COMPILE_DIAGNOSTIC_ONLY",
             "gate":"STOPPED", "cargo_return":"success" if exit_code == 0 else "failure",
             "input":"UNVERIFIED", "json_records":0, "json_rejected":0,
             "compiler_errors":0, "coded_errors":0, "lint_errors":0,
@@ -155,11 +156,15 @@ def fixed_base(exit_code):
             "rustc_codes":[], "lint_codes":[], "compiler_categories":[],
             "stderr_categories":[], "stderr_error_lines":0,
             "build_finished":"UNKNOWN", "platform_test_artifacts":0}
+    if typecheck:
+        out["classification"] = "TYPECHECK_DIAGNOSTIC_ONLY"
+        out["platform_test_metadata"] = 0
+    return out
 
 
-def classify(messages: Path, stderr: Path, exit_code: int):
-    require(type(exit_code) is int and -(1 << 31) <= exit_code <= 0xFFFFFFFF)
-    out = fixed_base(exit_code)
+def classify(messages: Path, stderr: Path, exit_code: int, *, typecheck=False):
+    require(type(exit_code) is int and -(1 << 31) <= exit_code <= 0xFFFFFFFF and type(typecheck) is bool)
+    out = fixed_base(exit_code, typecheck)
     codes, lints, compiler, stderr_kinds = set(), set(), set(), set()
     finished = []
     try:
@@ -194,8 +199,21 @@ def classify(messages: Path, stderr: Path, exit_code: int):
                     continue
                 target, profile, exe = r["target"], r["profile"], r["executable"]
                 if target["name"] == "arke_platform" and profile["test"] is True:
-                    if (target["kind"] != ["lib"] or target["crate_types"] not in (["lib"], ["rlib"])
-                            or target["test"] is not True or not nonempty(exe)
+                    lib_test = (target["kind"] == ["lib"]
+                                and target["crate_types"] in (["lib"], ["rlib"])
+                                and target["test"] is True)
+                    if typecheck:
+                        # Pinned Cargo check --tests produces a lib test metadata
+                        # artifact with no executable and a single .rmeta file.
+                        # Never reinterpret a full compile artifact as a check.
+                        if (lib_test and exe is None and len(r["filenames"]) == 1
+                                and r["filenames"][0].lower().endswith(".rmeta")):
+                            out["platform_test_metadata"] += 1
+                        else:
+                            if nonempty(exe):
+                                out["platform_test_artifacts"] += 1
+                            out["json_rejected"] += 1
+                    elif (not lib_test or not nonempty(exe)
                             or not exe.lower().endswith(".exe") or exe not in r["filenames"]):
                         out["json_rejected"] += 1
                     else:
@@ -240,13 +258,16 @@ def classify(messages: Path, stderr: Path, exit_code: int):
         out["lint_codes"] = sorted(lints)
         out["compiler_categories"] = sorted(compiler)
         out["stderr_categories"] = sorted(stderr_kinds)
-        if exit_code == 0 and not out["json_rejected"] and not out["compiler_errors"] and not out["stderr_error_lines"] and finished == [True] and out["platform_test_artifacts"] == 1:
-            out["gate"] = "COMPILED_ONLY"
-        elif not out["compiler_errors"] and not out["stderr_categories"]:
+        if exit_code == 0 and not out["json_rejected"] and not out["compiler_errors"] and not out["stderr_error_lines"] and finished == [True]:
+            if typecheck and out["platform_test_metadata"] == 1 and out["platform_test_artifacts"] == 0:
+                out["gate"] = "TYPECHECKED_ONLY"
+            elif not typecheck and out["platform_test_artifacts"] == 1:
+                out["gate"] = "COMPILED_ONLY"
+        if out["gate"] == "STOPPED" and not out["compiler_errors"] and not out["stderr_categories"]:
             out["stderr_categories"] = [UNKNOWN]
         return out
     except (OSError, ValueError, TypeError, OverflowError, UnicodeError, RecursionError):
-        refused = fixed_base(exit_code)
+        refused = fixed_base(exit_code, typecheck)
         refused["input"] = "MISSING_CHANGED_INVALID_OR_LIMIT"
         return refused
 
@@ -256,11 +277,12 @@ def main():
     p.add_argument("--messages", required=True)
     p.add_argument("--stderr", required=True)
     p.add_argument("--cargo-exit", required=True, type=int)
+    p.add_argument("--typecheck-only", action="store_true")
     a = p.parse_args()
     try:
-        record = classify(Path(a.messages), Path(a.stderr), a.cargo_exit)
-        print(PREFIX + json.dumps(record, separators=(",", ":"), allow_nan=False))
-        return 0 if record["gate"] == "COMPILED_ONLY" else 2
+        record = classify(Path(a.messages), Path(a.stderr), a.cargo_exit, typecheck=a.typecheck_only)
+        print((TYPECHECK_PREFIX if a.typecheck_only else PREFIX) + json.dumps(record, separators=(",", ":"), allow_nan=False))
+        return 0 if record["gate"] == ("TYPECHECKED_ONLY" if a.typecheck_only else "COMPILED_ONLY") else 2
     except (ValueError, TypeError, OverflowError):
         return 2
 
