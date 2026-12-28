@@ -281,10 +281,9 @@ def fixture_preflight(work, harness, diag):
     folder.rmdir()
 
 
-def discover_standard(exe, variant, work, diag):
+def discover_standard(exe, variant, work, diag, test="windows::fileops::transfer_bench::measure_disposable_transfer"):
     set_phase(diag, variant + "_discovery", "DISCOVERY_LAUNCH_OR_ACCESS")
     log = work / ("private-discovery-" + variant + ".log")
-    test = "windows::fileops::transfer_bench::measure_disposable_transfer"
     try:
         with log.open("xb") as out:
             proc = subprocess.run([str(exe), "--list", "--ignored", "--exact", test],
@@ -297,7 +296,9 @@ def discover_standard(exe, variant, work, diag):
     diag["reason"] = "DISCOVERY_NONZERO"
     require(proc.returncode == 0)
     diag["reason"] = "DISCOVERY_OUTPUT_INVALID"
-    require(read_bounded(log).splitlines().count(test + ": test") == 1)
+    listing = read_bounded(log).splitlines()
+    require(listing.count(test + ": test") == 1
+            and sum(line.endswith(": test") for line in listing) == 1)
 
 
 def known_reason(error):
