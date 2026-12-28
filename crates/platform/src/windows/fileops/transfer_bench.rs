@@ -25,6 +25,7 @@ use crate::error::PlatformError;
 use crate::types::{FileOp, OpOutcome, OpProgress};
 
 mod buffer_profile;
+mod profile_cancel_gate;
 
 const REPARSE: u32 = 0x400;
 const DRIVE_FIXED: u32 = 3;
@@ -190,6 +191,7 @@ fn sample(
     profile: Option<(&crate::windows::fast_copy::buffer_profile::Scope, u64)>,
 ) -> Probe {
     let mut stats = Probe::default();
+    let mut gate = profile_cancel_gate::ProfileCancelGate::default();
     let mut last_memory = started.checked_sub(Duration::from_secs(1)).unwrap_or(started);
     while !ended.load(Ordering::Acquire) {
         let now = Instant::now();
@@ -198,20 +200,53 @@ fn sample(
             last_memory = now;
         }
         if cancel && stats.cancel_at.is_none() {
-            let (reporting, reported_bytes) = if let Some((scope, total)) = profile {
-                let observed_bytes = progress.bytes.load(Ordering::Relaxed);
-                // Directory/plan progress is not in-flight file data. Require
-                // partial bytes plus an outstanding exact scoped API attempt.
-                (observed_bytes > 0 && observed_bytes < total
-                    && scope.in_flight_progress(observed_bytes), Some(observed_bytes))
+            if let Some((scope, total)) = profile {
+                // One scoped snapshot and claim: partial byte delta belongs
+                // to the exact outstanding attempt, including on fallback.
+                let (decision, observed, decided_at) = scope.observe_cancel(
+                    total,
+                    || progress.bytes.load(Ordering::Relaxed),
+                    |observed, seen, qualified| {
+                        // Timestamp after the snapshot, not before sampling
+                        // memory or acquiring the scoped-state mutex.
+                        let at = Instant::now();
+                        let decision = gate.poll(
+                            at.duration_since(started),
+                            ended.load(Ordering::Acquire),
+                            seen,
+                            qualified,
+                        );
+                        ((decision, observed, at),
+                         decision == profile_cancel_gate::Decision::ReportedProgress)
+                    },
+                );
+                if decision.trigger().is_some() && !ended.load(Ordering::Acquire) {
+                    // Same real cancel request as ordinary tracked operations.
+                    // Check its actual timestamp too: neither an overdue sample
+                    // nor a scheduling delay after the sample may qualify.
+                    // A late API return still cannot pass without the matching
+                    // native callback and zero-success proof.
+                    progress.request_cancel();
+                    let requested = progress.cancelled_at()
+                        .and_then(|at| at.checked_duration_since(started));
+                    let confirmed = gate.confirm_request(decision, requested);
+                    // Keep a conservative latency boundary at the sample,
+                    // not a later timestamp that could undercount the delay.
+                    stats.cancel_at = Some(decided_at);
+                    stats.cancel_progress_bytes = Some(observed);
+                    stats.cancellation_trigger = confirmed.trigger();
+                }
             } else {
-                (progress.work().done > 0 || progress.bytes.load(Ordering::Relaxed) > 0, None)
-            };
-            if reporting || now.duration_since(started) >= Duration::from_millis(750) {
-                stats.cancel_at = Some(now);
-                stats.cancel_progress_bytes = reported_bytes;
-                stats.cancellation_trigger = Some(if reporting { "reported_progress" } else { "preparation_deadline" });
-                progress.request_cancel();
+                // Ordinary smoke cancellation retains its exact original
+                // 750 ms fallback and work/byte criterion.
+                let reporting = progress.work().done > 0
+                    || progress.bytes.load(Ordering::Relaxed) > 0;
+                if reporting || now.duration_since(started) >= Duration::from_millis(750) {
+                    stats.cancel_at = Some(now);
+                    stats.cancel_progress_bytes = None;
+                    stats.cancellation_trigger = Some(if reporting { "reported_progress" } else { "preparation_deadline" });
+                    progress.request_cancel();
+                }
             }
         }
         std::thread::park_timeout(Duration::from_millis(if cancel { 10 } else { 100 }));

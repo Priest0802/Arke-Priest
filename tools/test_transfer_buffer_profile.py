@@ -25,7 +25,9 @@ def metrics(policy, size=512, fallback=False, cancel=False):
                       calls_with_unbuffered=unbuffered, calls_without_unbuffered=buffered,
                       successes_with_unbuffered=unbuffered if not fallback and not cancel else 0,
                       successes_without_unbuffered=buffered if not cancel else 0,
-                      fallback_attempts=int(fallback))
+                      fallback_attempts=int(fallback),
+                      matched_cancel_callbacks=1 if cancel else 0,
+                      unmatched_cancel_callbacks=0)
     return dict(schema=1, backend="ifileoperation" if policy == "native" else "arke",
                 mode="cancel" if cancel else "copy", outcome="cancelled" if cancel else "done", error=None,
                 elapsed_seconds=1.0, bytes=size*b.MIB, files=1,
@@ -74,6 +76,30 @@ class ProfileProtocol(unittest.TestCase):
         native["copyfile2"] = metrics("existing")["copyfile2"]
         with self.assertRaises(ValueError):
             b.validate_profile_metrics(native,"native",512*b.MIB,False)
+
+    def test_cancel_requires_single_exact_native_callback_and_qualified_trigger(self):
+        for policy in ("existing", "buffered"):
+            good = metrics(policy, cancel=True)
+            b.validate_profile_metrics(good, policy, 512*b.MIB, True)
+            for updates in ({"matched_cancel_callbacks": 0}, {"matched_cancel_callbacks": 2},
+                            {"matched_cancel_callbacks": True}, {"unmatched_cancel_callbacks": 1},
+                            {"unmatched_cancel_callbacks": False}, {"unmatched_cancel_callbacks": 3}):
+                row = copy.deepcopy(good)
+                row["copyfile2"].update(updates)
+                with self.assertRaises(ValueError):
+                    b.validate_profile_metrics(row, policy, 512*b.MIB, True)
+            row = copy.deepcopy(good)
+            del row["copyfile2"]["matched_cancel_callbacks"]
+            with self.assertRaises(ValueError):
+                b.validate_profile_metrics(row, policy, 512*b.MIB, True)
+            for trigger in ("preparation_deadline", "progress_deadline", None):
+                row = dict(good, cancel_trigger=trigger)
+                with self.assertRaises(ValueError):
+                    b.validate_profile_metrics(row, policy, 512*b.MIB, True)
+            done = metrics(policy)
+            done["copyfile2"]["matched_cancel_callbacks"] = 1
+            with self.assertRaises(ValueError):
+                b.validate_profile_metrics(done, policy, 512*b.MIB, False)
 
     def test_cancel_no_flush_and_explicit_opt_in(self):
         r = metrics("buffered",cancel=True)

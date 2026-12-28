@@ -1986,6 +1986,7 @@ fn copy_asking(
             profile_paths.0,
             profile_paths.1,
             chunks.progress.bytes.load(Ordering::Relaxed),
+            std::ptr::from_ref(chunks) as usize,
         );
         let result = unsafe { CopyFile2(&src, &dst, Some(&raw const params)) };
         buffer_profile::call(profile_paths.0, profile_paths.1, flags, result.is_ok());
@@ -2016,6 +2017,8 @@ unsafe extern "system" fn on_chunk(
     let chunks = unsafe { &*context.cast::<Chunks<'_>>() };
     chunks.progress.wait_if_paused();
     if chunks.progress.cancel.load(Ordering::Relaxed) {
+        #[cfg(test)]
+        buffer_profile::cancel_callback(std::ptr::from_ref(chunks) as usize);
         return COPYFILE2_PROGRESS_CANCEL;
     }
     if message.Type == COPYFILE2_CALLBACK_CHUNK_FINISHED {

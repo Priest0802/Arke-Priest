@@ -323,7 +323,8 @@ def validate_profile_metrics(row: dict, policy: str, size: int, cancel: bool) ->
     else:
         names = {"default_requested_unbuffered", "policy_removed_unbuffered",
                  "calls_with_unbuffered", "calls_without_unbuffered",
-                 "successes_with_unbuffered", "successes_without_unbuffered", "fallback_attempts"}
+                 "successes_with_unbuffered", "successes_without_unbuffered", "fallback_attempts",
+                 "matched_cancel_callbacks", "unmatched_cancel_callbacks"}
         if (type(counts) is not dict or set(counts) != names or
                 any(type(n) is not int or not 0 <= n <= 2 for n in counts.values())):
             raise ValueError("invalid profile flag evidence")
@@ -345,10 +346,13 @@ def validate_profile_metrics(row: dict, policy: str, size: int, cancel: bool) ->
                 or (fallbacks and counts["successes_with_unbuffered"])):
             raise ValueError("profile did not establish exact fast-copy policy")
         if done:
-            if successes != 1 or (fallbacks and not counts["successes_without_unbuffered"]):
+            if (counts["matched_cancel_callbacks"] or counts["unmatched_cancel_callbacks"]
+                    or successes != 1 or (fallbacks and not counts["successes_without_unbuffered"])):
                 raise ValueError("profile copy did not establish successful API policy")
         elif not cancel or row.get("outcome") != "cancelled" or successes != 0:
             raise ValueError("profile cancellation did not establish failed API attempt")
+        elif counts["matched_cancel_callbacks"] != 1 or counts["unmatched_cancel_callbacks"] != 0:
+            raise ValueError("profile cancellation lacks exactly one matching native cancel callback")
     if cancel and not done:
         latency = row.get("cancel_latency_seconds")
         progressed = row.get("cancel_progress_bytes")

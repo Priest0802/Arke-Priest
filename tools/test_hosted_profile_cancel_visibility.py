@@ -133,6 +133,21 @@ class Visibility(unittest.TestCase):
         native["cancel_progress_bytes"]=0
         log.write_text(bench.RESULT_PREFIX+json.dumps(native))
         self.assertEqual(child.failure_reason(self.root,row,child.PLAN[0]),"NATIVE_PROGRESS_UNVERIFIED")
+        native["cancel_progress_bytes"]=bench.MIB
+        native["cancel_trigger"]="progress_deadline"
+        log.write_text(bench.RESULT_PREFIX+json.dumps(native))
+        self.assertEqual(child.failure_reason(self.root,row,child.PLAN[0]),"PROGRESS_DEADLINE")
+        native["cancel_trigger"]="reported_progress"
+        native["copyfile2"]["matched_cancel_callbacks"]=0
+        log.write_text(bench.RESULT_PREFIX+json.dumps(native))
+        self.assertEqual(child.failure_reason(self.root,row,child.PLAN[0]),"CANCEL_CALLBACK_UNVERIFIED")
+        native["copyfile2"]["matched_cancel_callbacks"]=2
+        log.write_text(bench.RESULT_PREFIX+json.dumps(native))
+        self.assertEqual(child.failure_reason(self.root,row,child.PLAN[0]),"CANCEL_CALLBACK_UNVERIFIED")
+        native["copyfile2"]["matched_cancel_callbacks"]=1
+        native["copyfile2"]["unmatched_cancel_callbacks"]=1
+        log.write_text(bench.RESULT_PREFIX+json.dumps(native))
+        self.assertEqual(child.failure_reason(self.root,row,child.PLAN[0]),"CANCEL_CALLBACK_UNVERIFIED")
 
     def test_malformed_later_row_preserves_only_verified_prefix(self):
         session = self.root / "arke-transfer-bench-12345678"

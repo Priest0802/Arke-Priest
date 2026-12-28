@@ -31,6 +31,7 @@ STAGES = ("environment", "token", "binary_preflight", "fixture_preflight",
 REASONS = {"ENVIRONMENT_REJECTED", "TOKEN_REJECTED", "BINARY_PATH_OR_HASH",
            "TEMP_ROOT_OR_FIXTURE_REJECTED", "DISCOVERY_REJECTED", "PROFILE_SUPERVISOR_FAILED",
            "PROFILE_ROW_INVALID", "NO_RECORDED_ARM", "PREPARATION_ONLY",
+           "PROGRESS_DEADLINE", "CANCEL_CALLBACK_UNVERIFIED",
            "COMPLETED_BEFORE_CANCEL", "CANCEL_LATENCY_INVALID", "POLICY_EVIDENCE_REJECTED",
            "NATIVE_CHILD_TIMEOUT", "NATIVE_PROCESS_NONZERO", "NATIVE_RESULT_INVALID",
            "NATIVE_PROTOCOL_REJECTED", "NATIVE_PROGRESS_UNVERIFIED",
@@ -182,12 +183,20 @@ def failure_reason(session, row, arm):
             return "NATIVE_RESULT_INVALID"
         if result.get("cancel_trigger") == "preparation_deadline":
             return "PREPARATION_ONLY"
+        if result.get("cancel_trigger") == "progress_deadline":
+            return "PROGRESS_DEADLINE"
         observed = result.get("cancel_progress_bytes")
         if result.get("cancel_trigger") != "reported_progress" or type(observed) is not int or not 0 < observed < TOTAL:
             return "NATIVE_PROGRESS_UNVERIFIED"
         latency = result.get("cancel_latency_seconds")
         if type(latency) not in (float, int) or not math.isfinite(latency) or not 0 <= latency <= 3:
             return "CANCEL_LATENCY_INVALID"
+        counts = result.get("copyfile2")
+        if (type(counts) is not dict or type(counts.get("matched_cancel_callbacks")) is not int
+                or counts["matched_cancel_callbacks"] != 1
+                or type(counts.get("unmatched_cancel_callbacks")) is not int
+                or counts["unmatched_cancel_callbacks"] != 0):
+            return "CANCEL_CALLBACK_UNVERIFIED"
         try:
             bench.validate_profile_metrics(result, arm[2], TOTAL, True)
         except (ValueError, TypeError, KeyError, OverflowError):

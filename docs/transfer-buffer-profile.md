@@ -44,7 +44,10 @@ using the explicit profile arm.
   **not actual physical I/O or storage cache behavior**. Native direct
   IFileOperation supplies no CopyFile2 flag claim. Empty/mismatched counters,
   unexpected engine fallback, failed integrity or inconsistent policy halt
-  the comparison; no fabricated rows. Keep scope/callback/cancel behavior
+  the comparison; no fabricated rows. Test-only cancellation callback counts
+  prove the same scoped attempt observed the existing cancel bit and returned
+  CANCEL; they never change that return, add delay, or alter product behavior.
+  Keep scope/callback/cancel behavior
   intact; no per-chunk logging or retry beyond the actual existing policy.
 - Same tracked API-return timer and process-only CPU/memory sampler as smoke.
   After API return/sampling ends, validate exact landed single-file shape
@@ -81,10 +84,17 @@ using the explicit profile arm.
    partial prefix/unmodified source and latency within the existing 3 s
    provisional investigation bound, and reported partial file bytes increasing
    during an outstanding exact scoped CopyFile2 attempt (not directory/plan
-   progress or stale fallback bytes). Verify exact requested/removed/attempted
-   flags, retry count, and zero successful API calls for a cancelled row;
+   progress or stale fallback bytes). The proposed test-only two-phase gate
+   observes an exact scoped attempt within 15 s of operation start, then
+   qualifying partial progress within 15 s of first observation, absolute
+   30 s ceiling with no fallback reset. Overdue samples/actual request
+   timestamps, preparation/progress deadline or completed-before-cancel are
+   inconclusive; the ordinary smoke remains 750 ms. Verify exact
+   requested/removed/attempted flags, retry count, zero successful API calls,
+   and exactly one existing native CANCEL callback for the same claimed
+   attempt/context with zero unmatched callbacks;
    no destination flush or performance comparison in this
-   tier. Completion before cancellation or preparation-only cancel is
+   tier. Completion before cancellation or either deadline cancel is
    inconclusive and stops, not retried or called successful. Separate GUI
    pause/resume and overwrite/ACL/timestamp/stream regression gates remain.
 3. Smoke tier one matched five-arm repetition at 255/256/257 MiB, then
