@@ -31,7 +31,7 @@ function BenchmarkExe([string]$Path) {
 }
 
 # Parent scope is the disposable, public-fork standard hosted runner only.
-$expectedRef = if ($ProfileCancellation) { 'refs/heads/athena/transfer-buffer-profile-cancel' } else { 'refs/heads/athena/transfer-standard-smoke-diagnostic' }
+$expectedRef = if ($ProfileCancellation) { 'refs/heads/athena/transfer-buffer-profile-cancel-diagnostic' } else { 'refs/heads/athena/transfer-standard-smoke-diagnostic' }
 if ($ProfileCancellation -and $env:ARKE_PROFILE_CANCEL_OPT_IN -cne 'YES') { throw 'Separate cancellation-only opt-in missing' }
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:GITHUB_REPOSITORY -ne 'Priest0802/Arke-Priest' -or
     $env:GITHUB_REF -cne $expectedRef -or
@@ -47,11 +47,25 @@ if (-not $parentPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Admi
 }
 $runnerTemp = OrdinaryPath $env:RUNNER_TEMP $true
 $evidenceDir = OrdinaryPath $Evidence $true
+# Status marker contains only an independently allowlisted fixed stage.
+# No diagnostic marker changes the benchmark/account/fixture behavior.
+function Set-ProfileParentStage {
+    param([ValidateSet('PARENT_SCRATCH','PARENT_INPUTS','PARENT_ACCOUNT','PARENT_ACL',
+        'PARENT_PAYLOAD','PARENT_ENVIRONMENT','PARENT_COMMAND_LINE','PARENT_LAUNCH',
+        'PARENT_WAIT','PARENT_OUTPUT','PARENT_STATUS','PARENT_DIAGNOSTIC','PARENT_RESULT',
+        'PARENT_POSTVERIFY','PARENT_CLEANUP','PARENT_COMPLETE')][string]$StageName)
+    if ($ProfileCancellation) {
+        # Telemetry must never interrupt exact cleanup or change a gate.
+        try { Set-Content -LiteralPath (Join-Path $evidenceDir 'parent-stage.txt') -Value $StageName -Encoding ascii } catch { }
+    }
+}
+Set-ProfileParentStage 'PARENT_SCRATCH'
 $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($runnerTemp))
 if ($drive.DriveType -ne [IO.DriveType]::Fixed -or $drive.AvailableFreeSpace -lt 8GB -or
     ($ProfileCancellation -and $drive.DriveFormat -cne 'NTFS')) {
     throw 'Need fixed local scratch with at least 8 GiB free; no broad disk cleanup'
 }
+Set-ProfileParentStage 'PARENT_INPUTS'
 $pythonExe = ExactFile $Python
 $toolCache = OrdinaryPath $env:RUNNER_TOOL_CACHE $true
 $expectedPython = Join-Path $toolCache 'Python\3.12.10\x64\python.exe'
@@ -89,9 +103,11 @@ $worker = $null
 $completed = $false
 $payload = $null
 $copied = @()
+$profileValidated = $false
 try {
     # Random, one-run password only in process memory; never arguments, env, logs,
     # artifact, repository secrets, workflow annotations, or reused credentials.
+    Set-ProfileParentStage 'PARENT_ACCOUNT'
     $random = [Security.Cryptography.RandomNumberGenerator]::GetBytes(32)
     $password = ConvertTo-SecureString ('Aa9!' + [Convert]::ToBase64String($random)) -AsPlainText -Force
     [Array]::Clear($random,0,$random.Length)
@@ -108,6 +124,7 @@ try {
         throw 'Standard local group membership could not be established'
     }
 
+    Set-ProfileParentStage 'PARENT_ACL'
     New-Item -ItemType Directory -Path $stage | Out-Null
     $acl = Get-Acl -LiteralPath $stage
     $acl.SetAccessRuleProtection($true,$false)
@@ -136,6 +153,7 @@ try {
         Set-Acl -LiteralPath $path -AclObject $acl
     }
 
+    Set-ProfileParentStage 'PARENT_PAYLOAD'
     $payload = OrdinaryPath (Join-Path $stage 'payload') $true
     foreach ($folder in @('candidate','baseline')) { New-Item -ItemType Directory -Path (Join-Path $payload $folder) | Out-Null }
     $paths = @(
@@ -159,6 +177,7 @@ try {
     # .NET normal credential launch, not Start-Process -UseNewEnvironment.
     # Build a nonempty explicit environment block from a zeroed dictionary.
     # Do not enumerate, copy, print or inspect the host's environment values.
+    Set-ProfileParentStage 'PARENT_ENVIRONMENT'
     $windows = OrdinaryPath ([Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)) $true
     $system32 = OrdinaryPath (Join-Path $windows 'System32') $true
     $work = OrdinaryPath (Join-Path $stage 'work') $true
@@ -211,6 +230,7 @@ try {
     # CreateProcessWithLogonW documents a 1024-character command line limit.
     # These are fixed ordinary paths/validated identifiers with no quotes and
     # no trailing separators; allow space plus a pair of quotes per argument.
+    Set-ProfileParentStage 'PARENT_COMMAND_LINE'
     $argumentLength = $pythonExe.Length + 3
     foreach ($value in $start.ArgumentList) {
         if ($value.Contains('"') -or $value.EndsWith('\')) { throw 'Unexpected launch argument shape' }
@@ -218,19 +238,23 @@ try {
     }
     if ($argumentLength -ge 1024) { throw 'Alternate-account command line would exceed documented limit' }
     # Child stdout/stderr are drained to null, never exposed to the public log.
+    Set-ProfileParentStage 'PARENT_LAUNCH'
     $worker = [Diagnostics.Process]::Start($start)
     if ($null -eq $worker) { throw 'Alternate-account process not launched' }
     $worker.StandardInput.Close()
     $drainOut = $worker.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
     $drainErr = $worker.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
+    Set-ProfileParentStage 'PARENT_WAIT'
     if (-not $worker.WaitForExit(1200000)) {
         if (-not $worker.HasExited) { & "$env:SystemRoot\System32\taskkill.exe" /PID $worker.Id /T /F | Out-Null }
         throw 'Standard-account benchmark exceeded 20 minute outer timeout; VM teardown handles retained scratch'
     }
+    Set-ProfileParentStage 'PARENT_OUTPUT'
     $completed = $true
     $null = OrdinaryPath $stage $true
     $null = OrdinaryPath (Join-Path $stage 'out') $true
     if (-not ($drainOut.Wait(5000) -and $drainErr.Wait(5000))) { throw 'Child output streams did not close' }
+    Set-ProfileParentStage 'PARENT_STATUS'
     $statusPath = ExactFile (Join-Path $stage 'out\standard-status.txt')
     if ((Get-Item -LiteralPath $statusPath).Length -gt 64) { throw 'Unexpected status payload' }
     $status = [IO.File]::ReadAllText($statusPath)
@@ -241,6 +265,7 @@ try {
     $status | Set-Content -LiteralPath (Join-Path $evidenceDir 'standard-status.txt')
     # Independently validate only fixed reason codes, flags and bounded counters.
     # Do not publish stdout/stderr, raw fixture logs, arbitrary error text or paths.
+    Set-ProfileParentStage 'PARENT_DIAGNOSTIC'
     $diagnostic = ExactFile (Join-Path $stage 'out\diagnostics.json')
     if ((Get-Item -LiteralPath $diagnostic).Length -gt 16KB) { throw 'Oversize diagnostic evidence' }
     $safeDiagnostic = & $pythonExe -I -S -B $childScript validate-diagnostic --input $diagnostic 2>$null
@@ -248,6 +273,7 @@ try {
     $safeDiagnostic | Set-Content -LiteralPath (Join-Path $evidenceDir 'standard-diagnostics.json')
     Get-Content -LiteralPath (Join-Path $evidenceDir 'standard-diagnostics.json')
     if ($worker.ExitCode -ne 0 -or $status -ne $passStatus) { throw "Standard-account check stopped: $status" }
+    Set-ProfileParentStage 'PARENT_RESULT'
     $report = ExactFile (Join-Path $stage 'out\private-report.json')
     if ((Get-Item -LiteralPath $report).Length -gt 1MB) { throw 'Oversize private report' }
     # Never publish arbitrary child output. Independently run only the pure schema
@@ -256,6 +282,7 @@ try {
     if ($LASTEXITCODE -ne 0 -or @($safe).Count -ne 1) { throw 'Independent report validation failed' }
     $resultName = if ($ProfileCancellation) { 'standard-profile-cancel.json' } else { 'standard-smoke.json' }
     $safe | Set-Content -LiteralPath (Join-Path $evidenceDir $resultName)
+    Set-ProfileParentStage 'PARENT_POSTVERIFY'
     # Ensure exact executable/source hashes survived the child and stage is still plain.
     for ($i=0; $i -lt $paths.Count; $i++) {
         if ((Get-FileHash -LiteralPath (ExactFile $paths[$i]) -Algorithm SHA256).Hash -ne
@@ -263,11 +290,14 @@ try {
     }
     Get-Content -LiteralPath (Join-Path $evidenceDir 'standard-status.txt')
     Get-Content -LiteralPath (Join-Path $evidenceDir $resultName)
+    $profileValidated = $true
 } finally {
     # Remove only exact synthetic account and our copied, plain payload files when
     # child has terminated. Harness itself cleans only successfully verified trials.
     # Retained failures, user profile, and small logs disappear with the fresh VM;
     # never recursively delete a user-writable tree or touch machine-wide paths.
+    # Preserve failed operational stage; indicate cleanup only after successful validation.
+    if ($profileValidated) { Set-ProfileParentStage 'PARENT_CLEANUP' }
     try {
         if ($completed -or $null -eq $worker) {
             foreach ($file in $copied) {
@@ -287,3 +317,4 @@ try {
         }
     }
 }
+Set-ProfileParentStage 'PARENT_COMPLETE'

@@ -32,7 +32,10 @@ REASONS = {"ENVIRONMENT_REJECTED", "TOKEN_REJECTED", "BINARY_PATH_OR_HASH",
            "TEMP_ROOT_OR_FIXTURE_REJECTED", "DISCOVERY_REJECTED", "PROFILE_SUPERVISOR_FAILED",
            "PROFILE_ROW_INVALID", "NO_RECORDED_ARM", "PREPARATION_ONLY",
            "COMPLETED_BEFORE_CANCEL", "CANCEL_LATENCY_INVALID", "POLICY_EVIDENCE_REJECTED",
-           "NATIVE_CHILD_TIMEOUT", "NATIVE_RESULT_INVALID", "INTEGRITY_OR_CLEANUP_REJECTED",
+           "NATIVE_CHILD_TIMEOUT", "NATIVE_PROCESS_NONZERO", "NATIVE_RESULT_INVALID",
+           "NATIVE_PROTOCOL_REJECTED", "NATIVE_PROGRESS_UNVERIFIED",
+           "FIXTURE_GUARD_REJECTED", "FIXTURE_INTEGRITY_REJECTED", "FIXTURE_CLEANUP_REJECTED",
+           "INTEGRITY_OR_CLEANUP_REJECTED",
            "REPORT_REJECTED", "SUCCESS"}
 
 
@@ -150,6 +153,18 @@ def failure_reason(session, row, arm):
         return "NATIVE_CHILD_TIMEOUT"
     if row.get("outcome") == "done":
         return "COMPLETED_BEFORE_CANCEL"
+    # Known exact supervisor messages or reviewed fixed prefixes only.
+    # They classify a boundary, never publish the message or its path.
+    error = row.get("error")
+    reason = shared.known_reason(error)
+    if reason in {"DISK_RESERVE", "SUITE_DEADLINE", "FIXTURE_REPARSE_OR_SPECIAL"}:
+        return "FIXTURE_GUARD_REJECTED"
+    if reason in {"INVENTORY_MISMATCH", "SHA_MISMATCH", "DESTINATION_LAYOUT"}:
+        return "FIXTURE_INTEGRITY_REJECTED"
+    if reason == "FIXTURE_CLEANUP":
+        return "FIXTURE_CLEANUP_REJECTED"
+    if type(error) is str and re.fullmatch(r"benchmark process exited -?[0-9]{1,10}", error):
+        return "NATIVE_PROCESS_NONZERO"
     fixture = row.get("fixture")
     if type(fixture) is not str or not re.fullmatch(r"trial-[0-9a-f]{32}", fixture):
         return "PROFILE_ROW_INVALID"
@@ -157,13 +172,19 @@ def failure_reason(session, row, arm):
         log = session / (fixture + ".log")
         if not log.exists():
             return "PROFILE_SUPERVISOR_FAILED"
-        result = bench.parse_metrics(shared.read_bounded(log), test_name=bench.PROFILE_TEST_NAME)
+        try:
+            result = bench.parse_metrics(shared.read_bounded(log), test_name=bench.PROFILE_TEST_NAME)
+        except (OSError, ValueError, TypeError, KeyError, OverflowError):
+            return "NATIVE_PROTOCOL_REJECTED"
         if result.get("outcome") == "done":
             return "COMPLETED_BEFORE_CANCEL"
         if result.get("outcome") != "cancelled":
             return "NATIVE_RESULT_INVALID"
         if result.get("cancel_trigger") == "preparation_deadline":
             return "PREPARATION_ONLY"
+        observed = result.get("cancel_progress_bytes")
+        if result.get("cancel_trigger") != "reported_progress" or type(observed) is not int or not 0 < observed < TOTAL:
+            return "NATIVE_PROGRESS_UNVERIFIED"
         latency = result.get("cancel_latency_seconds")
         if type(latency) not in (float, int) or not math.isfinite(latency) or not 0 <= latency <= 3:
             return "CANCEL_LATENCY_INVALID"
@@ -190,11 +211,17 @@ def read_session(work, candidate_hash, baseline_hash):
     manifest = shared.bounded_json(shared.read_bounded(session / "profile-manifest.json"))
     verify_manifest(manifest, candidate_hash, baseline_hash)
     path = session / "profile-results.jsonl"
-    rows = [shared.bounded_json(line) for line in shared.read_bounded(path).splitlines()] if path.exists() else []
-    shared.require(len(rows) <= len(PLAN))
+    lines = shared.read_bounded(path).splitlines() if path.exists() else []
+    if len(lines) > len(PLAN):
+        return None, diagnostic("harness", "PROFILE_ROW_INVALID")
     verified, digest, fixtures = 0, None, set()
-    for row, arm in zip(rows, PLAN):
-        shared.require(type(row) is dict and (row.get("trial"), row.get("variant"), row.get("buffer_policy")) == arm)
+    rows = []
+    for line, arm in zip(lines, PLAN):
+        try:
+            row = shared.bounded_json(line)
+            shared.require(type(row) is dict and (row.get("trial"), row.get("variant"), row.get("buffer_policy")) == arm)
+        except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
+            return None, diagnostic("harness", "PROFILE_ROW_INVALID", verified)
         try:
             verify_row(row, arm)
             shared.require(digest is None or digest == row["source_manifest_sha256"])
@@ -203,10 +230,14 @@ def read_session(work, candidate_hash, baseline_hash):
             fixtures.add(row["fixture"])
         except (ValueError, TypeError, KeyError, OverflowError):
             return None, diagnostic("harness", failure_reason(session, row, arm), verified)
+        rows.append(row)
         verified += 1
     if verified != len(PLAN):
         return None, diagnostic("harness", "NO_RECORDED_ARM", verified)
-    summary = shared.bounded_json(shared.read_bounded(session / "profile-summary.json"))
+    try:
+        summary = shared.bounded_json(shared.read_bounded(session / "profile-summary.json"))
+    except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
+        return None, diagnostic("result_schema", "REPORT_REJECTED", verified)
     return {"proof": shared.PROOF, "manifest": manifest, "rows": rows, "summary": summary}, diagnostic("result_schema", "REPORT_REJECTED", verified)
 
 
