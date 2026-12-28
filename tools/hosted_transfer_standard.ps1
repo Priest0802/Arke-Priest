@@ -31,7 +31,7 @@ function BenchmarkExe([string]$Path) {
 }
 
 # Parent scope is the disposable, public-fork standard hosted runner only.
-$expectedRef = if ($ProfileCancellation) { 'refs/heads/athena/transfer-buffer-profile-cancel-diagnostic' } else { 'refs/heads/athena/transfer-standard-smoke-diagnostic' }
+$expectedRef = if ($ProfileCancellation) { 'refs/heads/athena/transfer-buffer-profile-two-phase-cancel' } else { 'refs/heads/athena/transfer-standard-smoke-diagnostic' }
 if ($ProfileCancellation -and $env:ARKE_PROFILE_CANCEL_OPT_IN -cne 'YES') { throw 'Separate cancellation-only opt-in missing' }
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:GITHUB_REPOSITORY -ne 'Priest0802/Arke-Priest' -or
     $env:GITHUB_REF -cne $expectedRef -or
