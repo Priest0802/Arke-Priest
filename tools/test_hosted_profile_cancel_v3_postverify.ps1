@@ -26,7 +26,7 @@ function Assert-Acl([string]$Path,[bool]$Protected,[object]$Rights) {
 function Assert-ParentEvidenceAcl([string]$Path,[bool]$Protected) {
     if ($Path -ceq $script:denyEvidence) { throw 'synthetic evidence ACL rejection' }
 }
-function New-TinyCase {
+function New-TinyCase([ValidateSet('Legacy','Coordinated')][string]$Mode = 'Legacy') {
     $case = Join-Path $root ([Guid]::NewGuid().ToString('N'))
     $stage = Join-Path $case 'stage'
     $payload = Join-Path $stage 'payload'
@@ -40,6 +40,11 @@ function New-TinyCase {
     }
     $members = @('candidate/arke_platform-aaaa.exe','baseline/arke_platform-bbbb.exe','transfer_benchmark.py',
          'hosted_profile_cancel_child.py','hosted_transfer_child.py','transfer_buffer_profile.py','hosted_profile_cancel_v3_gate.py')
+    if ($Mode -ceq 'Coordinated') {
+        $members = @('candidate/arke_platform-aaaa.exe','baseline/arke_platform-bbbb.exe','transfer_benchmark.py',
+             'hosted_coordinated_cancel_child.py','hosted_transfer_child.py','transfer_buffer_profile.py',
+             'hosted_coordinated_cancel_gate.py','coordinated_cancel_protocol.py')
+    }
     $paths=@();$sources=@();$hashes=@()
     for ($i=0;$i -lt $members.Count;$i++) {
         $from=Join-Path $source ("source-$i")
@@ -57,11 +62,13 @@ function New-TinyCase {
     }
     $python=Join-Path $source 'python-identity-only'
     [IO.File]::WriteAllText($python,'synthetic Python hash only')
-    return @{ EvidenceDir=$evidence;Stage=$stage;Payload=$payload;Paths=$paths;Sources=$sources;SourceHashes=$hashes;PythonExe=$python;PythonSha=(Get-FileHash -LiteralPath $python -Algorithm SHA256).Hash }
+    $result = @{ EvidenceDir=$evidence;Stage=$stage;Payload=$payload;Paths=$paths;Sources=$sources;SourceHashes=$hashes;PythonExe=$python;PythonSha=(Get-FileHash -LiteralPath $python -Algorithm SHA256).Hash }
+    if ($Mode -ceq 'Coordinated') { $result['Mode'] = $Mode }
+    return $result
 }
 $count=0
-function Reject([string]$Expected,[scriptblock]$Mutate) {
-    $c=New-TinyCase
+function Reject([string]$Expected,[scriptblock]$Mutate,[string]$Mode='Legacy') {
+    $c=New-TinyCase $Mode
     & $Mutate $c
     $failed=$false
     try { Invoke-V3Postverify @c } catch { $failed=$true }
@@ -92,4 +99,14 @@ $c=New-TinyCase
 [IO.File]::WriteAllText((Join-Path $c.EvidenceDir 'postverify-stage.txt'),'PRIVATE_NOT_AN_ENUM')
 if ((Get-V3PostverifyStage $c.EvidenceDir) -cne 'UNKNOWN') { throw 'Untrusted marker accepted' }
 $count++
+$c=New-TinyCase Coordinated
+Invoke-V3Postverify @c
+if ((Get-V3PostverifyStage $c.EvidenceDir) -cne 'POSTVERIFY_COMPLETE') { throw 'Expected exact coordinated fixture pass' }
+$count++
+Reject 'PAYLOAD_INVENTORY' { param($c) [IO.File]::WriteAllText((Join-Path $c.Payload 'hosted_profile_cancel_child.py'),'synthetic') } Coordinated
+Reject 'PAYLOAD_HASH' { param($c) [IO.File]::WriteAllText($c.Paths[7],'changed') } Coordinated
+Reject 'WORK_ROOT' { param($c) [IO.File]::WriteAllText((Join-Path $c.Stage 'work/private-discovery-candidate.log'),'synthetic') } Coordinated
+Reject 'SESSION_ROSTER' { param($c) New-Item -ItemType Directory -Path (Join-Path $c.Stage 'work/arke-transfer-bench-abcdefgh/trial-residual') | Out-Null } Coordinated
+Reject 'OUT_ROSTER' { param($c) [IO.File]::WriteAllText((Join-Path $c.Stage 'out/unexpected'),'synthetic') } Coordinated
+Reject 'UNKNOWN' { param($c) $c.Mode='Legacy' } Coordinated
 "$count pure/tiny postverify helper cases passed"

@@ -207,7 +207,7 @@ fn measure_coordinated_cancel() {
     assert!(meta.is_file() && meta.len() == bytes);
     let requested = std::env::var("ARKE_BENCH_BUFFER_POLICY").expect("profile policy");
     assert!(matches!(requested.as_str(), "existing" | "buffered"));
-    let progress = OpProgress::default();
+    let progress = Arc::new(OpProgress::default());
     fast_copy::set_enabled(true);
     let started = Instant::now();
     let scope = policy::Scope::begin_coordinated(&src_file, &dst_file, requested == "buffered", &progress, bytes, started);

@@ -93,10 +93,12 @@ function Invoke-V3Postverify {
     [CmdletBinding()]
     param([string]$EvidenceDir,[string]$Stage,[string]$Payload,
           [string[]]$Paths,[string[]]$Sources,[string[]]$SourceHashes,
-          [string]$PythonExe,[string]$PythonSha)
+          [string]$PythonExe,[string]$PythonSha,
+          [ValidateSet('Legacy','Coordinated')][string]$Mode = 'Legacy')
     # Existing ACL helpers deliberately use exact caller identity variables
     # (admins, system, parentId.User, sid) established by the sealed supervisor.
-    if ($Paths.Count -ne 7 -or $Sources.Count -ne 7 -or $SourceHashes.Count -ne 7) {
+    $count = if ($Mode -ceq 'Coordinated') { 8 } else { 7 }
+    if ($Paths.Count -ne $count -or $Sources.Count -ne $count -or $SourceHashes.Count -ne $count) {
         throw 'Exact payload roster required'
     }
     Set-V3PostverifyStage $evidenceDir 'EVIDENCE_ACL'
@@ -114,8 +116,14 @@ function Invoke-V3Postverify {
         Assert-Acl (OrdinaryPath (Join-Path $payload $folder) $true) $false 'ReadAndExecute'
     }
     Set-V3PostverifyStage $evidenceDir 'PAYLOAD_INVENTORY'
-    $expectedPayload = @(@('candidate','baseline','transfer_benchmark.py','hosted_profile_cancel_child.py',
+    $expectedPayload = if ($Mode -ceq 'Coordinated') {
+        @(@('candidate','baseline','transfer_benchmark.py','hosted_coordinated_cancel_child.py',
+           'hosted_transfer_child.py','transfer_buffer_profile.py','hosted_coordinated_cancel_gate.py',
+           'coordinated_cancel_protocol.py') | Sort-Object)
+    } else {
+        @(@('candidate','baseline','transfer_benchmark.py','hosted_profile_cancel_child.py',
            'hosted_transfer_child.py','transfer_buffer_profile.py','hosted_profile_cancel_v3_gate.py') | Sort-Object)
+    }
     $actualPayload = @(Get-ChildItem -LiteralPath $payload -Force | ForEach-Object Name | Sort-Object)
     if (Compare-Object $expectedPayload $actualPayload -CaseSensitive) { throw 'Unexpected payload inventory' }
     Set-V3PostverifyStage $evidenceDir 'PAYLOAD_HASH'
