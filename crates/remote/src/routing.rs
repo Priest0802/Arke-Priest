@@ -28,6 +28,7 @@ pub struct RoutingFs {
     local: Arc<dyn Fs>,
     remotes: Arc<Remotes>,
     archives: Arc<dyn ArchiveFs>,
+    local_gate: Option<fn(&Path) -> bool>,
 }
 
 impl RoutingFs {
@@ -38,7 +39,21 @@ impl RoutingFs {
             local,
             remotes,
             archives: Arc::new(NoArchives),
+            local_gate: None,
         }
+    }
+
+    /// A restricted local-only consumer can deny all non-disk routes and apply an
+    /// explicit path boundary before any backend read, watch or scan.
+    #[must_use]
+    pub fn local_only(mut self, gate: fn(&Path) -> bool) -> Self {
+        self.local_gate = Some(gate);
+        self
+    }
+
+    fn allowed(&self, path: &Path) -> bool {
+        self.local_gate
+            .is_none_or(|gate| matches!(site_of(path), Site::Disk) && gate(path))
     }
 
     /// Routes places inside archives to `archives`.
@@ -91,6 +106,9 @@ fn nowhere() -> io::Error {
 
 impl Fs for RoutingFs {
     fn read_dir(&self, path: &Path) -> io::Result<DirIter> {
+        if !self.allowed(path) {
+            return Err(nowhere());
+        }
         match site_of(path) {
             Site::Disk => self.local.read_dir(path),
             Site::Server(url) => {
@@ -103,6 +121,9 @@ impl Fs for RoutingFs {
     }
 
     fn read_dir_until(&self, path: &Path, stale: Stale) -> io::Result<Listed> {
+        if !self.allowed(path) {
+            return Err(nowhere());
+        }
         match site_of(path) {
             Site::Disk => self.local.read_dir_until(path, stale),
             Site::Archive(place) => self.archives.list_until(&place, stale),
@@ -111,6 +132,9 @@ impl Fs for RoutingFs {
     }
 
     fn stat(&self, path: &Path) -> io::Result<Entry> {
+        if !self.allowed(path) {
+            return Err(nowhere());
+        }
         match site_of(path) {
             Site::Disk => self.local.stat(path),
             Site::Server(url) => Ok(self.remotes.stat(&url)?),
@@ -122,6 +146,9 @@ impl Fs for RoutingFs {
     /// Remote listings and archives carry the names as they are; only local items can be found
     /// under another spelling (#310).
     fn listed_name(&self, path: &Path) -> Option<String> {
+        if !self.allowed(path) {
+            return None;
+        }
         if off_disk(path) {
             return None;
         }
@@ -132,6 +159,9 @@ impl Fs for RoutingFs {
     /// both, but on Windows nothing is put into one beside an item it couldn't be taken out with
     /// ([`arke_core::archive::change_zip`]).
     fn folds_case(&self, folder: &Path) -> bool {
+        if !self.allowed(folder) {
+            return false;
+        }
         match site_of(folder) {
             Site::Disk => self.local.folds_case(folder),
             Site::Archive(_) => cfg!(windows),
@@ -142,6 +172,9 @@ impl Fs for RoutingFs {
     /// A server and an archive only have their listing; a local folder is walked by the local file
     /// system's own (much cheaper) walk, as it was before the router.
     fn scan_sizes(&self, dir: &Path, each: &mut dyn FnMut(SizeItem)) -> io::Result<()> {
+        if !self.allowed(dir) {
+            return Err(nowhere());
+        }
         if off_disk(dir) {
             return scan_sizes_by_listing(self, dir, each);
         }
@@ -153,6 +186,9 @@ impl Fs for RoutingFs {
         dir: &Path,
         each: &mut dyn FnMut(SizeItem) -> bool,
     ) -> io::Result<()> {
+        if !self.allowed(dir) {
+            return Err(nowhere());
+        }
         if off_disk(dir) {
             return scan_sizes_by_listing_while(self, dir, each);
         }
@@ -160,6 +196,9 @@ impl Fs for RoutingFs {
     }
 
     fn archive_facts(&self, folder: &Path) -> io::Result<FolderFacts> {
+        if !self.allowed(folder) {
+            return Err(nowhere());
+        }
         match site_of(folder) {
             Site::Archive(place) => self.archives.facts(&place),
             Site::Disk => self.local.archive_facts(folder),
@@ -168,6 +207,9 @@ impl Fs for RoutingFs {
     }
 
     fn watch(&self, path: &Path, on_event: WatchCallback) -> io::Result<Box<dyn Send>> {
+        if !self.allowed(path) {
+            return Err(nowhere());
+        }
         match site_of(path) {
             Site::Disk => self.local.watch(path, on_event),
             Site::Archive(place) => {
@@ -178,6 +220,9 @@ impl Fs for RoutingFs {
     }
 
     fn watch_tree(&self, path: &Path, on_event: WatchCallback) -> io::Result<Box<dyn Send>> {
+        if !self.allowed(path) {
+            return Err(nowhere());
+        }
         if off_disk(path) {
             return Err(unsupported());
         }
@@ -185,6 +230,9 @@ impl Fs for RoutingFs {
     }
 
     fn watch_changes(&self, path: &Path, on_change: ChangeCallback) -> io::Result<Box<dyn Send>> {
+        if !self.allowed(path) {
+            return Err(nowhere());
+        }
         match site_of(path) {
             Site::Disk => self.local.watch_changes(path, on_change),
             Site::Archive(place) => {
@@ -195,6 +243,9 @@ impl Fs for RoutingFs {
     }
 
     fn read(&self, path: &Path, max_len: u64) -> io::Result<Vec<u8>> {
+        if !self.allowed(path) {
+            return Err(nowhere());
+        }
         match site_of(path) {
             Site::Disk => self.local.read(path, max_len),
             Site::Server(url) => Ok(self.remotes.read(&url, max_len)?),
@@ -204,6 +255,9 @@ impl Fs for RoutingFs {
     }
 
     fn read_head(&self, path: &Path, len: u64) -> io::Result<Vec<u8>> {
+        if !self.allowed(path) {
+            return Err(nowhere());
+        }
         match site_of(path) {
             Site::Disk => self.local.read_head(path, len),
             Site::Server(url) => Ok(self.remotes.read_head(&url, len)?),
@@ -213,6 +267,9 @@ impl Fs for RoutingFs {
     }
 
     fn read_link(&self, path: &Path) -> io::Result<std::path::PathBuf> {
+        if !self.allowed(path) {
+            return Err(nowhere());
+        }
         if off_disk(path) {
             return Err(unsupported());
         }
@@ -220,6 +277,9 @@ impl Fs for RoutingFs {
     }
 
     fn open(&self, path: &Path) -> io::Result<Box<dyn arke_core::fs::ReadSeek>> {
+        if !self.allowed(path) {
+            return Err(nowhere());
+        }
         match site_of(path) {
             Site::Disk => self.local.open(path),
             Site::Server(url) => {
@@ -232,6 +292,9 @@ impl Fs for RoutingFs {
     }
 
     fn open_sequential(&self, path: &Path) -> io::Result<Box<dyn arke_core::fs::ReadSeek>> {
+        if !self.allowed(path) {
+            return Err(nowhere());
+        }
         if off_disk(path) {
             return self.open(path);
         }
@@ -240,6 +303,9 @@ impl Fs for RoutingFs {
 
     /// A phone whose driver is reading it all again; servers and archives say nothing.
     fn held_up(&self, path: &Path) -> Option<HeldUp> {
+        if !self.allowed(path) {
+            return None;
+        }
         match site_of(path) {
             Site::Disk => self.local.held_up(path),
             Site::Server(url) => self
@@ -251,6 +317,9 @@ impl Fs for RoutingFs {
     }
 
     fn give_up(&self, path: &Path) {
+        if !self.allowed(path) {
+            return;
+        }
         match site_of(path) {
             Site::Disk => self.local.give_up(path),
             Site::Server(url) => self.remotes.give_up_on_phone(&url),
@@ -365,6 +434,36 @@ mod tests {
         })
         .unwrap();
         assert_eq!(sizes, [7, 11]);
+    }
+
+    #[test]
+    fn local_only_gate_denies_non_fixture_before_backend_calls() {
+        fn fixture(path: &Path) -> bool {
+            path == Path::new(ARCHIVE.0)
+        }
+        let fs = routing(Arc::new(OwnWalk)).local_only(fixture);
+        let mut count = 0;
+        fs.scan_sizes_while(Path::new(ARCHIVE.0), &mut |_| {
+            count += 1;
+            true
+        })
+        .unwrap();
+        assert_eq!(count, 3);
+        for path in [
+            Path::new("outside-fixture"),
+            Path::new(ARCHIVE.1),
+            Path::new("sftp://u@invalid.example/"),
+            Path::new("mtp://device/"),
+        ] {
+            assert!(fs.read_dir(path).is_err());
+            assert!(fs.stat(path).is_err());
+            assert!(fs.open(path).is_err());
+            assert!(
+                fs.scan_sizes_while(path, &mut |_| panic!("denied path reached backend"))
+                    .is_err()
+            );
+        }
+        assert_eq!(count, 3);
     }
 
     /// Places in archives are read by the archive code, whatever the disk has under such a path,

@@ -762,6 +762,9 @@ pub(super) fn load(
     pdf_target: (u32, u32),
     svg: &gpui::SvgRenderer,
 ) -> PreviewData {
+    if crate::standalone_pilot::ACTIVE {
+        return PreviewData::Nothing;
+    }
     // A `.ts` recording is a video (D703), told by its first bytes; so is what a file of a type
     // Arke doesn't know holds (#1037).
     let kind = preview_kind(fs, path, entry);
@@ -997,6 +1000,9 @@ impl PreviewPane {
         entry: Entry,
         cx: &mut Context<Self>,
     ) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         let pdf_target = self.pdf_target();
         let mut same_item = false;
         if let Some(preview) = self.preview.as_mut().filter(|p| p.path == path) {
@@ -1059,6 +1065,9 @@ impl PreviewPane {
         pdf_target: (u32, u32),
         cx: &mut Context<Self>,
     ) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         let generation = self.previewer.next_generation();
         let show_hidden = self.props.show_hidden;
         let sort = self.props.sort;
@@ -1563,6 +1572,9 @@ impl PreviewPane {
     /// Shows page `page` of the PDF on screen: from the cache, or rendered in the background
     /// while the current page stays up.
     pub(super) fn request_pdf_page(&mut self, page: u32, cx: &mut Context<Self>) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         let target = self.pdf_target();
         let generation = self.previewer.generation;
         let Some(preview) = self.preview.as_mut() else {

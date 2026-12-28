@@ -33,6 +33,9 @@ impl gpui::Asset for Loader {
     fn load(source: Source, cx: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
         let svg = cx.svg_renderer();
         async move {
+            if crate::standalone_pilot::ACTIVE {
+                return None;
+            }
             let bytes = match std::fs::read(&source.path) {
                 Ok(bytes) => bytes,
                 Err(error) => {
@@ -60,6 +63,9 @@ impl Global for BackdropHeld {}
 
 /// Background image covering the list paper, drawn underneath. `None` if unset.
 pub(super) fn layer(window: &mut Window, cx: &mut App) -> Option<impl IntoElement + use<>> {
+    if crate::standalone_pilot::ACTIVE {
+        return None;
+    }
     let Some((path, opacity)) = theme::backdrop() else {
         release(cx);
         return None;
@@ -84,6 +90,9 @@ pub(super) fn layer(window: &mut Window, cx: &mut App) -> Option<impl IntoElemen
 
 /// The picture at `path`, once it is decoded, large enough for `window`.
 fn image(path: PathBuf, window: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
+    if crate::standalone_pilot::ACTIVE {
+        return None;
+    }
     let held = cx.try_global::<BackdropHeld>().map(|held| held.0.clone());
     let held = held.filter(|held| held.path == path);
     let shown = pixels(window.viewport_size(), window);

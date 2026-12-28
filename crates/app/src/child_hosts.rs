@@ -19,6 +19,9 @@ use crate::{phone_host, platform, shell_host, thumb_host};
 /// `platform/windows/overlay_host.rs`). No window, no residency or settings.
 #[cfg(windows)]
 pub(crate) fn run_overlay_host() -> bool {
+    if crate::standalone_pilot::ACTIVE {
+        return false;
+    }
     if std::env::args_os()
         .nth(1)
         .is_none_or(|a| a != overlay_host::HOST_ARG)
@@ -39,6 +42,9 @@ pub(crate) fn run_overlay_host() -> bool {
 /// residency or settings.
 #[cfg(windows)]
 pub(crate) fn run_thumb_host() -> bool {
+    if crate::standalone_pilot::ACTIVE {
+        return false;
+    }
     if std::env::args_os()
         .nth(1)
         .is_none_or(|a| a != thumb_host::HOST_ARG)
@@ -52,6 +58,9 @@ pub(crate) fn run_thumb_host() -> bool {
 /// `arke.exe --video-host`: plays Quick Look's videos (see `video_host.rs`). No window, no
 /// residency or settings.
 pub(crate) fn run_video_host() -> bool {
+    if crate::standalone_pilot::ACTIVE {
+        return false;
+    }
     if std::env::args_os()
         .nth(1)
         .is_none_or(|a| a != video_host::HOST_ARG)
@@ -66,6 +75,9 @@ pub(crate) fn run_video_host() -> bool {
 /// window, no residency or settings.
 #[cfg(windows)]
 pub(crate) fn run_phone_host() -> bool {
+    if crate::standalone_pilot::ACTIVE {
+        return false;
+    }
     if std::env::args_os()
         .nth(1)
         .is_none_or(|a| a != phone_host::HOST_ARG)
@@ -80,6 +92,9 @@ pub(crate) fn run_phone_host() -> bool {
 /// requests from Arke.
 #[cfg(windows)]
 pub(crate) fn run_shell_host() -> bool {
+    if crate::standalone_pilot::ACTIVE {
+        return false;
+    }
     if std::env::args_os()
         .nth(1)
         .is_none_or(|a| a != shell_host::HOST_ARG)
@@ -95,6 +110,9 @@ pub(crate) fn run_shell_host() -> bool {
 /// doesn't wait.
 #[cfg(windows)]
 pub(crate) fn prewarm_shell_host() {
+    if crate::standalone_pilot::ACTIVE {
+        return;
+    }
     let _ = std::thread::Builder::new()
         .name("shell-host-prewarm".into())
         .spawn(|| {
@@ -107,18 +125,27 @@ pub(crate) fn prewarm_shell_host() {
 /// devices (`shell_host/away.rs`): Arke needs no window until one is asked for.
 #[cfg(windows)]
 pub(crate) fn menu_host_no_window_needed() {
+    if crate::standalone_pilot::ACTIVE {
+        return;
+    }
     shell_host::no_window_needed();
 }
 
 /// A window is asked for or opens: the menu process is needed again.
 #[cfg(windows)]
 pub(crate) fn menu_host_window_wanted() {
+    if crate::standalone_pilot::ACTIVE {
+        return;
+    }
     shell_host::window_wanted();
 }
 
 /// The user went away (`Some`, why) or came back (`None`). Any thread; never waits.
 #[cfg(windows)]
 pub(crate) fn menu_host_user_presence(away: Option<&'static str>) {
+    if crate::standalone_pilot::ACTIVE {
+        return;
+    }
     shell_host::user_presence(away);
 }
 
@@ -126,6 +153,9 @@ pub(crate) fn menu_host_user_presence(away: Option<&'static str>) {
 /// process warms up with them.
 #[cfg(windows)]
 pub(crate) fn keep_menu_kinds(keep: bool) {
+    if crate::standalone_pilot::ACTIVE {
+        return;
+    }
     shell_host::keep_kinds(keep);
 }
 

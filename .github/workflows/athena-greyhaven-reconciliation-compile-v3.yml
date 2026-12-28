@@ -1,0 +1,162 @@
+# Exact source-only reviewed disposable pilot. No packaging or application execution.
+name: Greyhaven reconciliation V3 Windows compile and isolated policy tests
+on:
+  push:
+    branches: [athena/greyhaven-reconciliation-compile-v3]
+permissions:
+  contents: read
+concurrency:
+  group: greyhaven-reconciliation-compile-v3-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
+  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld
+  ARKE_CHANNEL: dev
+  ARKE_RELEASES_REPO: ""
+jobs:
+  compile:
+    if: github.repository == 'Priest0802/Arke-Priest' && github.event.repository.private == false && github.event_name == 'push' && github.ref == 'refs/heads/athena/greyhaven-reconciliation-compile-v3' && github.event.created == true && github.event.deleted == false && github.event.before == '0000000000000000000000000000000000000000' && github.run_attempt == '1'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Refuse anything except the first standard hosted Windows x64 creation run
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or $env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_REPOSITORY -cne 'Priest0802/Arke-Priest' -or $env:GITHUB_REF -cne 'refs/heads/athena/greyhaven-reconciliation-compile-v3') { throw 'Unexpected runner or event' }
+          $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+          if ($event.repository.private -isnot [bool] -or $event.repository.private -ne $false -or $event.created -isnot [bool] -or $event.created -ne $true -or $event.deleted -isnot [bool] -or $event.deleted -ne $false -or $event.before -cne ('0' * 40) -or $event.after -cne $env:GITHUB_SHA) { throw 'Not an eligible public branch creation' }
+      - name: Check out exactly the one new commit and parent
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          ref: ${{ github.sha }}
+      - name: Attest exact full reviewed source without the sole new workflow
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $base = '2de1f609ef5d36c3f3476fec4f1af8c7a0a2aa29'
+          $workflow = '.github/workflows/athena-greyhaven-reconciliation-compile-v3.yml'
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA) { throw 'Checkout mismatch' }
+          $line = (git rev-list --parents -n 1 HEAD).Trim().Split(' ')
+          if ($line.Count -ne 2 -or $line[1] -cne $base) { throw 'Expected exact sole parent' }
+          if (git status --porcelain) { throw 'Dirty checkout' }
+          if ((git diff --name-status $base HEAD -- $workflow) -cne ("A" + "`t" + $workflow)) { throw 'Workflow is not the sole new excluded file' }
+          $idx = Join-Path $env:RUNNER_TEMP ('greyhaven-attest-' + [guid]::NewGuid() + '.index')
+          $patch = Join-Path $env:RUNNER_TEMP ('greyhaven-attest-' + [guid]::NewGuid() + '.patch')
+          try {
+            $env:GIT_INDEX_FILE = $idx
+            git read-tree HEAD
+            git update-index --force-remove -- $workflow
+            $tree = (git write-tree).Trim()
+            if ($tree -cne '42cf649bf45125e76e1bc670b75c01a7fb4ff352') { throw 'Reviewed source tree mismatch' }
+            git -c core.autocrlf=false -c core.quotePath=true diff --binary --full-index --no-ext-diff --output=$patch $base $tree
+            if ((Get-FileHash -LiteralPath $patch -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'e5436ad55f5b66b5e59e547b6f48cde4b3aefdbaa5715306b1b767b1b510a524') { throw 'Reviewed source patch mismatch' }
+            "Approved source tree: $tree; parent: $base"
+          } finally {
+            Remove-Item Env:GIT_INDEX_FILE -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $idx,$patch -Force -ErrorAction SilentlyContinue
+          }
+          if (git status --porcelain) { throw 'Attestation changed checkout' }
+          if ((Get-FileHash Cargo.lock -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'd3f8dd1f491422087e52ad159a3880fa70a5cb4b38c2adde11e0ece43e9e7253') { throw 'Lockfile mismatch' }
+          if (!(Select-String -Path rust-toolchain.toml -Pattern 'channel\s*=\s*"1\.100\.0"' -Quiet)) { throw 'Toolchain pin mismatch' }
+      - name: Install official pinned Rust and verify host
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup toolchain install 1.100.0 --profile minimal --target x86_64-pc-windows-msvc
+          $rust = rustc +1.100.0 --version --verbose
+          if ($rust[0] -notmatch '^rustc 1\.100\.0 ' -or ($rust -join "`n") -notmatch '(?m)^host: x86_64-pc-windows-msvc$') { throw 'Rust toolchain mismatch' }
+          if ((cargo +1.100.0 --version) -notmatch '^cargo 1\.100\.0 ') { throw 'Cargo version mismatch' }
+          $rust
+      - name: Build generic and standalone executable targets and test harnesses; exact safe roster
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          function Compile-Locked([string[]]$ArgsList) {
+            $records = @()
+            cargo +1.100.0 @ArgsList --locked --target x86_64-pc-windows-msvc --message-format=json | ForEach-Object {
+              $record = $_ | ConvertFrom-Json
+              if ($record.reason -eq 'compiler-message') {
+                if ($record.message.rendered) { Write-Host $record.message.rendered }
+              } elseif ($record.reason -eq 'compiler-artifact') { $records += $record }
+            }
+            if ($LASTEXITCODE -ne 0) { throw 'Locked compile failed' }
+            return ,$records
+          }
+          function Require-Artifact($Records,[string]$Package,[string]$Name,[string[]]$Features,[bool]$Test) {
+            $hits = @($Records | Where-Object {
+              $_.package_id -match ('(?:#|^)' + [regex]::Escape($Package) + '@') -and
+              $_.target.name -ceq $Name -and $_.profile.test -eq $Test
+            })
+            if ($hits.Count -ne 1) { throw "Missing or ambiguous artifact: $Package/$Name" }
+            $hit = $hits[0]
+            if ((@($hit.features | Sort-Object) -join ',') -cne (@($Features | Sort-Object) -join ',')) { throw "Unexpected features for $Package/$Name" }
+            Write-Host ("Attested " + $Package + "/" + $Name + " test=" + $Test + " features=" + ($hit.features -join ','))
+            return $hit
+          }
+          function Require-Harness($Record) {
+            if (!$Record.executable -or !(Test-Path -LiteralPath $Record.executable -PathType Leaf) -or $Record.executable -notmatch '[\\/]deps[\\/][^\\/]+\.exe$') { throw 'Expected a compiled libtest harness, not an app executable' }
+            return $Record.executable
+          }
+          function Test-Roster($Harness,[string[]]$Run,[string[]]$Discover) {
+            $listing = @(& $Harness --list --format terse)
+            if ($LASTEXITCODE -ne 0) { throw 'Test discovery failed' }
+            foreach ($name in ($Run + $Discover)) {
+              if (@($listing | Where-Object { $_ -ceq "$($name): test" }).Count -ne 1) { throw "Missing or ambiguous exact test $name" }
+            }
+            foreach ($name in $Discover) { Write-Host "DISCOVERY ONLY (not executed): $name" }
+            foreach ($name in $Run) {
+              $output = @(& $Harness --exact $name --test-threads=1 --format pretty)
+              $code = $LASTEXITCODE
+              $output | Write-Host
+              if ($code -ne 0 -or @($output | Where-Object { $_ -match '^test result: ok\. 1 passed; 0 failed; 0 ignored;' }).Count -ne 1) { throw "Exact test did not pass: $name" }
+            }
+          }
+          $pure = @(
+            'standalone_pilot::tests::exact_standalone_allowlist_rejects_all_other_switches',
+            'standalone_pilot::tests::strict_win32_names_and_alias_spellings_are_refused_before_metadata',
+            'standalone_pilot::tests::environment_cannot_opt_in_to_hooks_or_automation',
+            'standalone_pilot::shell_guard_tests::build_policy_is_windows_and_explicit_feature_only',
+            'standalone_pilot::shell_guard_tests::missing_or_unreadable_snapshot_never_certifies_uninstall'
+          )
+          $fixture = @(
+            'standalone_pilot::tests::package_requires_exact_new_shape_and_never_adopts_old_profile',
+            'standalone_pilot::tests::requires_real_product_directory_and_real_ancestors_without_creating_anything'
+          )
+          $generic = Compile-Locked @('build','-p','arke-app','--no-default-features','--bin','arke')
+          $null = Require-Artifact $generic 'arke-app' 'arke' @() $false
+          $null = Require-Artifact $generic 'arke-app' 'arke_app' @() $false
+          $null = Require-Artifact $generic 'arke-platform' 'arke_platform' @() $false
+          $genericTests = Compile-Locked @('test','-p','arke-app','--no-default-features','--lib','--no-run')
+          $genericHarness = Require-Harness (Require-Artifact $genericTests 'arke-app' 'arke_app' @() $true)
+          $null = Require-Artifact $genericTests 'arke-platform' 'arke_platform' @('test-support') $false
+          Test-Roster $genericHarness $pure $fixture
+          $combined = Compile-Locked @('build','-p','arke-app','--no-default-features','--features','standalone-pilot','--bin','greyhaven-explorer')
+          $null = Require-Artifact $combined 'arke-app' 'greyhaven-explorer' @('standalone-pilot') $false
+          $null = Require-Artifact $combined 'arke-app' 'arke_app' @('standalone-pilot') $false
+          $null = Require-Artifact $combined 'arke-platform' 'arke_platform' @('standalone-pilot') $false
+          $combinedTests = Compile-Locked @('test','-p','arke-app','--no-default-features','--features','standalone-pilot','--lib','--no-run')
+          $combinedHarness = Require-Harness (Require-Artifact $combinedTests 'arke-app' 'arke_app' @('standalone-pilot') $true)
+          $null = Require-Artifact $combinedTests 'arke-platform' 'arke_platform' @('standalone-pilot','test-support') $false
+          $memory = @(
+            'onboarding::tests::standalone_pilot_imported_and_stale_choices_are_inert',
+            'platform::windows::explorer_recovery::standalone_tests::standalone_pilot_refuses_capture_before_touching_path',
+            'platform::windows::folder_handler::tests::standalone_pilot_blocks_mutation_and_missing_recovery',
+            'uninstall::tests::standalone_pilot_never_starts_automatic_uninstaller'
+          )
+          Test-Roster $combinedHarness ($pure + $memory) ($fixture + @('global_hotkey::tests::standalone_pilot_imported_hotkey_never_registers'))
+          $platformTests = Compile-Locked @('test','-p','arke-platform','--no-default-features','--features','standalone-pilot,test-support','--lib','--no-run')
+          $platformHarness = Require-Harness (Require-Artifact $platformTests 'arke-platform' 'arke_platform' @('standalone-pilot','test-support') $true)
+          Test-Roster $platformHarness @() @('paths::tests::standalone_has_no_persistent_state_or_profile_fallback')
+          $remoteTests = Compile-Locked @('test','-p','arke-remote','--no-default-features','--features','arke-core/test-support','--lib','--no-run')
+          $remoteHarness = Require-Harness (Require-Artifact $remoteTests 'arke-remote' 'arke_remote' @() $true)
+          # Routing fake still constructs normal Tokio OS I/O runtime; hub fake makes actual tempfile.
+          # Both are discovery-only. No real filesystem/handle test here.
+          Test-Roster $remoteHarness @() @('routing::tests::local_only_gate_denies_non_fixture_before_backend_calls','hub::tests::local_only_hub_refuses_all_transports_before_destination_write')
+          if (git status --porcelain) { throw 'Build changed tracked checkout' }
+          Write-Host 'Compile and exact pure/memory policy roster passed. No app, fixture, GPUI, shell, registry, installer, benchmark or upload executed.'

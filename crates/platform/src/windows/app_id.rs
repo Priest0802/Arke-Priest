@@ -44,10 +44,18 @@ use windows::core::PCWSTR;
 use crate::types::WindowRef;
 
 /// The installed copy's ID (the installer's shortcuts carry it too, `installer/arke.iss`).
-pub const INSTALLED: &str = "Koimsurai.Arke";
+pub const INSTALLED: &str = if cfg!(feature = "standalone-pilot") {
+    "Greyhaven.Explorer"
+} else {
+    "Koimsurai.Arke"
+};
 
 /// What a relaunch shows: Arke's name.
-const DISPLAY_NAME: &str = "Arke";
+const DISPLAY_NAME: &str = if cfg!(feature = "standalone-pilot") {
+    "Greyhaven Explorer"
+} else {
+    "Arke"
+};
 
 /// The window properties Arke sets, the ID first.
 const KEYS: [PROPERTYKEY; 4] = [

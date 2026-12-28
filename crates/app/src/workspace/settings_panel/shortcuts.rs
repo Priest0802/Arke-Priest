@@ -609,6 +609,9 @@ fn notes(
             .into_owned()
         })
         .collect();
+    if crate::standalone_pilot::ACTIVE && command.global {
+        return vec!["Global shortcuts unavailable in standalone pilot.".into()];
+    }
     if !taken.is_empty() || !command.global {
         return taken;
     }

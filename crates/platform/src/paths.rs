@@ -32,8 +32,10 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 /// The folder name under each root.
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "standalone-pilot")))]
 pub const APP_DIR: &str = "Arke";
+#[cfg(all(windows, feature = "standalone-pilot"))]
+pub const APP_DIR: &str = "GreyhavenExplorer";
 /// The folder name under each root.
 #[cfg(not(windows))]
 pub const APP_DIR: &str = "arke";
@@ -41,6 +43,10 @@ pub const APP_DIR: &str = "arke";
 /// The roaming root itself (`%APPDATA%`, `$XDG_CONFIG_HOME`), for what lives outside Arke's
 /// folder, like the Start menu shortcuts.
 pub fn roaming_root() -> Option<PathBuf> {
+    // First disposable pilot: no app-owned persistent storage or profile fallback.
+    if cfg!(feature = "standalone-pilot") {
+        return None;
+    }
     #[cfg(windows)]
     {
         std::env::var_os("APPDATA").map(PathBuf::from)
@@ -54,6 +60,10 @@ pub fn roaming_root() -> Option<PathBuf> {
 /// The local root itself (`%LOCALAPPDATA%`, `$XDG_STATE_HOME`), for what lives outside Arke's
 /// folder, like other programs' install folders.
 pub(crate) fn local_root() -> Option<PathBuf> {
+    // First disposable pilot: no app-owned persistent storage or profile fallback.
+    if cfg!(feature = "standalone-pilot") {
+        return None;
+    }
     #[cfg(windows)]
     {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
@@ -126,11 +136,19 @@ pub fn own_exe() -> std::io::Result<PathBuf> {
 }
 
 /// The folder next to `arke.exe` that holds everything in portable mode.
-pub const PORTABLE_DATA_DIR: &str = "data";
+pub const PORTABLE_DATA_DIR: &str = if cfg!(feature = "standalone-pilot") {
+    "greyhaven-pilot-v2-data"
+} else {
+    "data"
+};
 
 /// Names of the marker file that turns portable mode on without a `data` folder (the second for
 /// a file Explorer shows without its extension).
-const PORTABLE_MARKERS: [&str; 2] = ["portable", "portable.txt"];
+const PORTABLE_MARKERS: [&str; 2] = if cfg!(feature = "standalone-pilot") {
+    ["greyhaven-portable", "greyhaven-portable.txt"]
+} else {
+    ["portable", "portable.txt"]
+};
 
 /// The `data` folder next to `arke.exe` when this copy is portable, `None` otherwise. Found on
 /// the first call.
@@ -152,17 +170,41 @@ pub fn is_portable() -> bool {
 /// `exe_dir\data` when `exe_dir` has a `data` folder or a `portable` marker file.
 pub fn detect_portable(exe_dir: &Path) -> Option<PathBuf> {
     let data = exe_dir.join(PORTABLE_DATA_DIR);
+    if cfg!(feature = "standalone-pilot") {
+        // Only identify a real directory here. The app validates its full ancestry
+        // and emptiness before any initialization, without following a marker.
+        let info = std::fs::symlink_metadata(&data).ok()?;
+        if !info.is_dir() || info.file_type().is_symlink() {
+            return None;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt as _;
+            if info.file_attributes() & 0x400 != 0 {
+                return None;
+            }
+        }
+        return Some(data);
+    }
     let marked = data.is_dir() || PORTABLE_MARKERS.iter().any(|m| exe_dir.join(m).is_file());
     marked.then_some(data)
 }
 
 /// Arke's roaming folder, or the portable `data` folder.
 pub(crate) fn roaming_dir() -> Option<PathBuf> {
+    // First disposable pilot: no app-owned persistent storage or profile fallback.
+    if cfg!(feature = "standalone-pilot") {
+        return None;
+    }
     roaming_dir_in(portable_dir())
 }
 
 /// Arke's local folder, or the portable `data` folder.
 pub fn local_dir() -> Option<PathBuf> {
+    // First disposable pilot: no app-owned persistent storage or profile fallback.
+    if cfg!(feature = "standalone-pilot") {
+        return None;
+    }
     local_dir_in(portable_dir())
 }
 
@@ -183,8 +225,13 @@ pub fn own_dirs() -> Vec<PathBuf> {
 
 /// Arke's cache folder, or the portable `data` folder.
 fn cache_dir() -> Option<PathBuf> {
+    // First disposable pilot: no app-owned persistent storage or profile fallback.
+    if cfg!(feature = "standalone-pilot") {
+        return None;
+    }
     match portable_dir() {
         Some(data) => Some(data.to_path_buf()),
+        None if cfg!(feature = "standalone-pilot") => None,
         None => cache_root().map(|root| root.join(APP_DIR)),
     }
 }
@@ -192,6 +239,7 @@ fn cache_dir() -> Option<PathBuf> {
 fn roaming_dir_in(portable: Option<&Path>) -> Option<PathBuf> {
     match portable {
         Some(data) => Some(data.to_path_buf()),
+        None if cfg!(feature = "standalone-pilot") => None,
         None => roaming_root().map(|root| root.join(APP_DIR)),
     }
 }
@@ -199,6 +247,7 @@ fn roaming_dir_in(portable: Option<&Path>) -> Option<PathBuf> {
 fn local_dir_in(portable: Option<&Path>) -> Option<PathBuf> {
     match portable {
         Some(data) => Some(data.to_path_buf()),
+        None if cfg!(feature = "standalone-pilot") => None,
         None => local_root().map(|root| root.join(APP_DIR)),
     }
 }
@@ -281,6 +330,13 @@ pub(crate) fn bin_usage_dir() -> Option<PathBuf> {
 /// `remote` in Arke's temp folder: where remote files are downloaded to. Always has a value (the
 /// temp folder falls back to the Windows folder, or to `/tmp`).
 pub fn remote_cache_dir() -> PathBuf {
+    if cfg!(feature = "standalone-pilot") {
+        // The app's launch gate must already have validated an existing local data root.
+        // No temp/profile fallback even on an incomplete or moved package.
+        return portable_dir()
+            .expect("standalone pilot root unavailable")
+            .join("remote");
+    }
     std::env::temp_dir().join(APP_DIR).join("remote")
 }
 
@@ -292,6 +348,7 @@ mod tests {
     /// Nothing is written, and the assertions hold for any value of the variables, so no test
     /// changes the process's environment.
     #[test]
+    #[cfg(not(feature = "standalone-pilot"))]
     fn files_sit_under_their_roots() {
         if let Some(dir) = roaming_dir() {
             assert_eq!(dir.file_name().and_then(|n| n.to_str()), Some(APP_DIR));
@@ -327,6 +384,7 @@ mod tests {
 
     /// Portable mode is a `data` folder or a marker file next to the exe; nothing is created.
     #[test]
+    #[cfg(not(feature = "standalone-pilot"))]
     fn portable_is_a_data_folder_or_a_marker_next_to_the_exe() {
         let exe_dir = tempfile::tempdir().unwrap();
         let dir = exe_dir.path();
@@ -350,6 +408,7 @@ mod tests {
 
     /// Both roots become the one `data` folder, whatever the variables say.
     #[test]
+    #[cfg(not(feature = "standalone-pilot"))]
     fn portable_replaces_both_roots() {
         let data = Path::new(r"D:\tool\data");
         assert_eq!(roaming_dir_in(Some(data)), Some(data.to_path_buf()));
@@ -362,8 +421,36 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "standalone-pilot"))]
     fn remote_downloads_go_to_the_temp_folder() {
         assert!(remote_cache_dir().ends_with(Path::new(APP_DIR).join("remote")));
+    }
+
+    #[test]
+    #[cfg(feature = "standalone-pilot")]
+    fn standalone_has_no_persistent_state_or_profile_fallback() {
+        assert_eq!(roaming_root(), None);
+        assert_eq!(local_dir(), None);
+        assert_eq!(settings_file(), None);
+        assert_eq!(thumbs_dir(), None);
+        assert_eq!(log_file(), None);
+        assert_eq!(roaming_file("tags.jsonl"), None);
+        assert!(own_dirs().is_empty());
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        std::fs::write(dir.join("greyhaven-portable"), "").unwrap();
+        assert_eq!(detect_portable(dir), None);
+        std::fs::create_dir(dir.join("greyhaven-data")).unwrap();
+        assert_eq!(detect_portable(dir), None);
+        let root = dir.join(PORTABLE_DATA_DIR);
+        std::fs::create_dir(&root).unwrap();
+        assert_eq!(detect_portable(dir), Some(root.clone()));
+        std::fs::write(root.join("foreign"), "do not touch").unwrap();
+        assert_eq!(detect_portable(dir), Some(root.clone()));
+        assert_eq!(
+            std::fs::read(root.join("foreign")).unwrap(),
+            b"do not touch"
+        );
     }
 
     /// An XDG variable wins when it is an absolute path; otherwise the folder is in the home

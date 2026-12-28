@@ -65,6 +65,9 @@ impl Dropped {
 /// use instead, and whether any were taken (they then should be moved, not copied, from where
 /// they are now).
 pub(crate) fn hold_temp_drop(paths: Vec<PathBuf>) -> (Vec<PathBuf>, bool) {
+    if crate::standalone_pilot::ACTIVE {
+        return (Vec::new(), false);
+    }
     let temp = std::env::temp_dir();
     hold_in(paths, &temp, &drops_root(&temp))
 }
@@ -90,6 +93,9 @@ pub(crate) fn in_drop_folder(path: &Path) -> bool {
 /// A new, empty folder of Arke's own in the temp folder to hold a drop in. Clears the ones
 /// finished transfers emptied.
 pub(crate) fn new_drop_folder() -> std::io::Result<PathBuf> {
+    if crate::standalone_pilot::ACTIVE {
+        return Err(std::io::ErrorKind::Unsupported.into());
+    }
     let root = drops_root(&std::env::temp_dir());
     prune(&root);
     let dir = next_folder(&root);
@@ -306,6 +312,9 @@ fn link_new(from: &Path, to: &Path) -> std::io::Result<()> {
 /// A second link to each held item of `items`, so that nothing is lost with the links the transfer
 /// moves away should a copy turn out short. `None` when there is nothing to keep, or it can't be.
 fn keep_spare(items: &[Dropped]) -> Option<Spare> {
+    if crate::standalone_pilot::ACTIVE {
+        return None;
+    }
     if !items.iter().any(Dropped::is_held) {
         return None;
     }

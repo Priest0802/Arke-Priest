@@ -409,6 +409,7 @@ pub(crate) use super::port::sys::{
 #[cfg(windows)]
 pub(crate) use super::windows::elevation::{
     Plan as ElevationPlan, desktop_user_light_theme, plan as elevation_plan, start_unelevated,
+    token_is_unelevated,
 };
 #[cfg(windows)]
 pub(crate) use super::windows::redirection_guard::{

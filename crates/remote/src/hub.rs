@@ -72,6 +72,7 @@ type Slot = Arc<tokio::sync::Mutex<Option<Arc<SftpConn>>>>;
 
 /// All remote servers (see the module docs).
 pub struct Remotes {
+    local_only: bool,
     /// Runs SSH; `None` only if the OS refused the worker threads (SFTP then reports an error).
     rt: Option<tokio::runtime::Runtime>,
     known: Arc<KnownHosts>,
@@ -127,14 +128,28 @@ pub fn local_name(name: &str) -> String {
 impl Remotes {
     /// Starts the runtime for SSH (two worker threads, idle until used). Touches no network.
     pub fn new(config: RemotesConfig) -> Arc<Self> {
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .thread_name("remote-io")
-            .enable_all()
-            .build()
-            .inspect_err(|e| log::error!("cannot start the SSH runtime: {e}"))
-            .ok();
+        Self::new_with_policy(config, false)
+    }
+
+    /// Local-only pilot: no server/device operation is permitted.
+    pub fn new_local_only(config: RemotesConfig) -> Arc<Self> {
+        Self::new_with_policy(config, true)
+    }
+
+    fn new_with_policy(config: RemotesConfig, local_only: bool) -> Arc<Self> {
+        let rt = (!local_only)
+            .then(|| {
+                tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .thread_name("remote-io")
+                    .enable_all()
+                    .build()
+                    .inspect_err(|e| log::error!("cannot start the SSH runtime: {e}"))
+                    .ok()
+            })
+            .flatten();
         Arc::new(Self {
+            local_only,
             rt,
             known: Arc::new(KnownHosts::new(config.known_hosts)),
             secrets: config.secrets,
@@ -150,6 +165,14 @@ impl Remotes {
             ftp: Mutex::default(),
             name_encoding: OnceLock::new(),
         })
+    }
+
+    fn require_remote(&self) -> RemoteResult<()> {
+        if self.local_only {
+            Err(RemoteError::Denied)
+        } else {
+            Ok(())
+        }
     }
 
     /// The encoding of the system's language (`None`: it has none but UTF-8), which an FTP
@@ -237,6 +260,9 @@ impl Remotes {
 
     /// Trusts a host key from now on (after the user confirmed it).
     pub fn trust(&self, key: &HostKey) -> std::io::Result<()> {
+        if self.local_only {
+            return Err(std::io::ErrorKind::Unsupported.into());
+        }
         self.known.trust(key)
     }
 
@@ -249,6 +275,7 @@ impl Remotes {
         secret: Option<String>,
         remember: bool,
     ) -> RemoteResult<Entry> {
+        self.require_remote()?;
         let origin = url.origin();
         let previous = {
             let mut session = self.session.lock();
@@ -278,12 +305,18 @@ impl Remotes {
     /// connections close, so the next request signs in with it. Whether a server that doesn't
     /// encrypt may have it is still asked.
     pub fn use_typed_password(&self, url: &RemoteUrl, password: String) {
+        if self.local_only {
+            return;
+        }
         self.session.lock().insert(url.origin(), password);
         self.disconnect(url);
     }
 
     /// Forgets the server: session password, saved password and open connection.
     pub fn forget(&self, url: &RemoteUrl) {
+        if self.local_only {
+            return;
+        }
         self.session.lock().remove(&url.origin());
         self.secrets.forget(url);
         self.disconnect(url);
@@ -435,12 +468,16 @@ impl Remotes {
 
     /// The phones and other portable devices connected now.
     pub fn portable_devices(&self) -> RemoteResult<Vec<Device>> {
+        if self.local_only {
+            return Ok(Vec::new());
+        }
         self.portable.devices()
     }
 
     /// The small picture a phone has of one of its photos or videos (#1009), without downloading
     /// the file; `None` when it has none, and for servers.
     pub fn thumbnail(&self, url: &RemoteUrl) -> RemoteResult<Option<Vec<u8>>> {
+        self.require_remote()?;
         if url.scheme.is_mtp() {
             self.portable.thumbnail(&url.host, &url.path)
         } else {
@@ -451,6 +488,7 @@ impl Remotes {
     /// Lists a folder: the items whose names are [`plain_name`]s, the others skipped (and
     /// logged).
     pub fn list(&self, url: &RemoteUrl) -> RemoteResult<Vec<Entry>> {
+        self.require_remote()?;
         let mut entries = self.list_as_given(url)?;
         entries.retain(|entry| {
             let plain = plain_name(&entry.name);
@@ -488,6 +526,7 @@ impl Remotes {
 
     /// One item.
     pub fn stat(&self, url: &RemoteUrl) -> RemoteResult<Entry> {
+        self.require_remote()?;
         if url.scheme.is_mtp() {
             return Ok(self.portable.stat(&url.host, &url.path)?.entry());
         }
@@ -506,6 +545,7 @@ impl Remotes {
 
     /// Up to `len` bytes from the start of a file (text previews).
     pub fn read_head(&self, url: &RemoteUrl, len: u64) -> RemoteResult<Vec<u8>> {
+        self.require_remote()?;
         if url.scheme.is_mtp() {
             let mut out = Vec::new();
             self.portable
@@ -529,6 +569,7 @@ impl Remotes {
 
     /// Creates a folder.
     pub fn mkdir(&self, url: &RemoteUrl) -> RemoteResult<()> {
+        self.require_remote()?;
         if url.scheme.is_mtp() {
             return self.phone_mkdir(url);
         }
@@ -547,6 +588,7 @@ impl Remotes {
 
     /// Creates an empty file; fails if the name is taken.
     pub fn create_empty(&self, url: &RemoteUrl) -> RemoteResult<()> {
+        self.require_remote()?;
         if self.stat(url).is_ok() {
             return Err(RemoteError::Exists);
         }
@@ -557,6 +599,7 @@ impl Remotes {
     /// can't move between its folders itself ([`Self::moves_on_device`]), a move is refused
     /// ([`RemoteError::Unsupported`]): the caller copies by way of the PC.
     pub fn rename(&self, from: &RemoteUrl, to: &RemoteUrl) -> RemoteResult<()> {
+        self.require_remote()?;
         if from.scheme.is_mtp() {
             return self.phone_rename(from, to);
         }
@@ -579,6 +622,7 @@ impl Remotes {
     /// Deletes permanently (folders with everything in them). There is no recycle bin on a
     /// server: the caller must have confirmed.
     pub fn delete(&self, url: &RemoteUrl, sink: &dyn TransferSink) -> RemoteResult<()> {
+        self.require_remote()?;
         if url.scheme.is_mtp() {
             self.phone_may_delete(url)?;
         }
@@ -682,6 +726,7 @@ impl Remotes {
         size: Option<u64>,
         sink: &dyn TransferSink,
     ) -> RemoteResult<()> {
+        self.require_remote()?;
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let new = |path: &Path| {
             std::fs::File::options()
@@ -734,6 +779,7 @@ impl Remotes {
         out: &mut dyn std::io::Write,
         sink: &dyn TransferSink,
     ) -> RemoteResult<()> {
+        self.require_remote()?;
         if url.scheme.is_mtp() {
             return self
                 .portable
@@ -785,6 +831,7 @@ impl Remotes {
         len: u64,
         sink: &dyn TransferSink,
     ) -> RemoteResult<()> {
+        self.require_remote()?;
         let modified = (!source.as_os_str().is_empty())
             .then(|| std::fs::metadata(source).and_then(|m| m.modified()).ok())
             .flatten();
@@ -802,6 +849,9 @@ impl Remotes {
     /// Dates an item on an SFTP or FTP server (one with `MFMT`). WebDAV has no standard way to,
     /// and a phone is dated as its file is made. Best effort: the copy is whole without it.
     pub fn set_modified(&self, url: &RemoteUrl, time: SystemTime) {
+        if self.local_only {
+            return;
+        }
         if url.scheme.is_mtp() || url.scheme.is_dav() {
             return;
         }
@@ -876,6 +926,7 @@ impl Remotes {
     /// A local copy of a remote file in the download cache, fetched only if the server's copy
     /// changed (size or time). For previews and for opening in other apps.
     pub fn fetch(&self, url: &RemoteUrl, max: u64) -> RemoteResult<PathBuf> {
+        self.require_remote()?;
         let entry = self.stat(url)?;
         if entry.is_dir_like() {
             return Err(RemoteError::Server("not a file".into()));
@@ -1096,6 +1147,60 @@ mod tests {
         assert!(!hub.insecure_allowed(&other_host));
         hub.set_insecure_allowed(&nas, false);
         assert!(!hub.insecure_allowed(&nas));
+    }
+
+    #[test]
+    fn local_only_hub_refuses_all_transports_before_destination_write() {
+        struct NeverHttp;
+        impl Transport for NeverHttp {
+            fn send(
+                &self,
+                _: crate::dav::Request<'_>,
+                _: &mut dyn std::io::Write,
+                _: crate::dav::Progress<'_>,
+            ) -> RemoteResult<u16> {
+                panic!("local-only hub invoked HTTP");
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("existing");
+        std::fs::write(&dest, b"keep").unwrap();
+        let cache = dir.path().join("never-created");
+        let hub = Remotes::new_local_only(RemotesConfig {
+            known_hosts: None,
+            cache_dir: cache.clone(),
+            secrets: Arc::new(crate::creds::NoSecrets),
+            transport: Arc::new(NeverHttp),
+            portable: Arc::new(crate::mtp::NoDevices),
+        });
+        assert!(hub.rt.is_none());
+        for uri in [
+            "sftp://u@invalid.example/a",
+            "ftp://u@invalid.example/a",
+            "https://u@invalid.example/a",
+            "mtp://device/a",
+        ] {
+            let url = RemoteUrl::from_path(Path::new(uri)).unwrap();
+            assert!(matches!(hub.stat(&url), Err(RemoteError::Denied)));
+            assert!(matches!(hub.list(&url), Err(RemoteError::Denied)));
+            assert!(matches!(
+                hub.sign_in(&url, Some("fixture".into()), true),
+                Err(RemoteError::Denied)
+            ));
+            assert!(matches!(hub.fetch(&url, 32), Err(RemoteError::Denied)));
+            assert!(matches!(
+                hub.download_file(&url, &dest, None, &NoProgress),
+                Err(RemoteError::Denied)
+            ));
+            assert!(matches!(
+                hub.download_file(&url, &dir.path().join("new"), None, &NoProgress),
+                Err(RemoteError::Denied)
+            ));
+            assert_eq!(std::fs::read(&dest).unwrap(), b"keep");
+            assert!(!cache.exists());
+            assert!(!dir.path().join("new").exists());
+        }
+        assert!(hub.portable_devices().unwrap().is_empty());
     }
 
     #[test]

@@ -56,7 +56,9 @@ impl Workspace {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = if crate::paths::is_portable() {
+        let text = if crate::standalone_pilot::ACTIVE {
+            "Explorer integration unavailable in standalone pilot.".into()
+        } else if crate::paths::is_portable() {
             t!("settings.portable").into_owned()
         } else {
             let state = if crate::tray::toggle_takeover(cx) {

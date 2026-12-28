@@ -18,6 +18,11 @@ doctest = false
 name = "arke"
 path = "src/main.rs"
 
+[[bin]]
+name = "greyhaven-explorer"
+path = "src/pilot_main.rs"
+required-features = ["standalone-pilot"]
+
 [dependencies]
 arke-core.workspace = true
 arke-lang.workspace = true
@@ -103,6 +108,7 @@ features = [
 ]
 
 [features]
+standalone-pilot = ["arke-platform/standalone-pilot"]
 # A made-up phone for screenshots and recordings (`demo_phone.rs`); never in a release build.
 demo-devices = ["arke-remote/test-support"]
 

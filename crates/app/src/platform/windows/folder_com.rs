@@ -273,6 +273,10 @@ impl IClassFactory_Impl for Factory_Impl {
 /// that stays for that long. Doesn't wait: the receiver says whether it worked.
 pub(crate) fn serve() -> flume::Receiver<bool> {
     let (done_tx, done) = flume::bounded::<bool>(1);
+    if crate::standalone_pilot::ACTIVE {
+        let _ = done_tx.send(false);
+        return done;
+    }
     let (queue, folders) = flume::unbounded::<Vec<Asked>>();
     if QUEUE.set(queue).is_err() {
         let _ = done_tx.send(true);
@@ -320,6 +324,9 @@ pub(crate) fn serve() -> flume::Receiver<bool> {
 /// class yet, or an older Arke is running): passes each call on to it, then returns once nothing
 /// called for a while.
 pub(crate) fn forward_until_idle() {
+    if crate::standalone_pilot::ACTIVE {
+        return;
+    }
     if !serve().recv().unwrap_or(false) {
         return;
     }
@@ -442,6 +449,9 @@ fn open(
 /// Whether the shell would reach Arke through COM: runs `arke.exe --com-check` and waits for it
 /// for a few seconds at most. Blocking; call from a background thread.
 pub(crate) fn works() -> bool {
+    if crate::standalone_pilot::ACTIVE {
+        return false;
+    }
     use std::os::windows::process::CommandExt as _;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let Ok(exe) = crate::paths::own_exe() else {
@@ -487,6 +497,9 @@ pub(crate) fn works() -> bool {
 
 /// `arke.exe --com-check`: what the shell does, short of calling `Execute`.
 pub(crate) fn check_cli() -> std::process::ExitCode {
+    if crate::standalone_pilot::ACTIVE {
+        return std::process::ExitCode::FAILURE;
+    }
     // Ignored: without COM the activation below fails, and the check says so.
     // SAFETY: first COM call of this short-lived process.
     let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };

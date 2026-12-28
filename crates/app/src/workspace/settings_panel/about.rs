@@ -172,7 +172,7 @@ fn about_header() -> AnyElement {
                     div()
                         .text_size(theme::fs_20())
                         .font_weight(theme::FW_STRONG)
-                        .child(readable("Arke")),
+                        .child(readable(crate::standalone_pilot::PRODUCT)),
                 )
                 .child(
                     div()
@@ -191,6 +191,11 @@ fn about_header() -> AnyElement {
                             .into_owned(),
                         )),
                 )
+                .when(crate::standalone_pilot::ENABLED, |d| {
+                    d.child(readable(
+                        "Private standalone pilot - based on Arke, modified 2026-12-27.",
+                    ))
+                })
                 .child(about_legal())
                 .child(about_star()),
         )

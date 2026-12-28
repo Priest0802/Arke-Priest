@@ -29,6 +29,14 @@ use crate::theme;
 type ChangeSettings = Box<dyn Fn(&mut Settings)>;
 
 pub(super) fn global_search(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
+    if crate::standalone_pilot::ENABLED {
+        return card(
+            Icon::Search,
+            t!("settings.global_search"),
+            Some("Whole-PC background indexing is disabled in the standalone pilot.".into()),
+            div().into_any_element(),
+        );
+    }
     card(
         Icon::Search,
         t!("settings.global_search"),
@@ -621,6 +629,15 @@ fn search_history_card(s: &Settings, cx: &mut App) -> AnyElement {
 /// "Live updates" button: installs or removes the background service (UAC prompt); shows text only while waiting.
 /// Same action as the lightning button in the search scope bar, placed here so it is easier to find.
 fn service_control(cx: &App) -> AnyElement {
+    if crate::standalone_pilot::ACTIVE {
+        return div()
+            .text_size(theme::fs_12())
+            .text_color(theme::text_muted())
+            .child(readable(
+                "Background search service setup unavailable in standalone pilot.",
+            ))
+            .into_any_element();
+    }
     let (installed, outdated, busy) = crate::global_search::GlobalSearch::global(cx)
         .map_or_default(|g| {
             let g = g.read(cx);

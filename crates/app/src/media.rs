@@ -581,6 +581,9 @@ impl MediaKey {
 
     /// Key for the file at `path` (whose listing entry is `entry`).
     pub(crate) fn at(path: PathBuf, entry: &Entry, thumbnail_px: Option<u32>) -> Option<Self> {
+        if crate::standalone_pilot::ACTIVE {
+            return None;
+        }
         if entry.is_dir_like() {
             return Self::folder_icon(path, entry);
         }
@@ -687,6 +690,9 @@ impl MediaKey {
     /// `media_ok` said no): on a phone the picture the phone has of a photo or video, with
     /// `thumbnails`, until it turns out to have none; else the type's icon.
     pub(crate) fn unread(dir: &Path, entry: &Entry, thumbnails: bool) -> Option<Self> {
+        if crate::standalone_pilot::ACTIVE {
+            return None;
+        }
         if thumbnails
             && can_device_thumbnail(entry)
             && arke_core::remote::RemoteUrl::from_path(dir).is_some_and(|url| url.scheme.is_mtp())
@@ -726,6 +732,9 @@ impl MediaKey {
     /// anywhere, a network share included) or an online-only cloud folder (listing it downloads).
     /// None with the system's icons, which have no front for them to be tucked behind.
     pub(crate) fn shows_pictures(entry: &Entry) -> bool {
+        if crate::standalone_pilot::ACTIVE {
+            return false;
+        }
         entry.kind == arke_core::EntryKind::Dir
             && !system_look::is_on()
             && !entry.is_cloud_placeholder()
@@ -737,6 +746,9 @@ impl MediaKey {
     /// found to hold none. The folder's modified time is part of the key, so adding or removing
     /// a file makes a new one.
     pub(crate) fn folder_pictures(dir: &Path, entry: &Entry, px: u32) -> Option<Self> {
+        if crate::standalone_pilot::ACTIVE {
+            return None;
+        }
         if !Self::shows_pictures(entry) {
             return None;
         }
@@ -767,6 +779,9 @@ impl MediaKey {
     /// program's, a shortcut's or an icon file's ([`arke_core::filetype::has_own_icon`]). `None`
     /// for the rest, which show their type's.
     pub(crate) fn favorite_file_icon(path: &Path, px: u32) -> Option<Self> {
+        if crate::standalone_pilot::ACTIVE {
+            return None;
+        }
         let ext = path.extension()?.to_string_lossy().to_lowercase();
         arke_core::filetype::has_own_icon(&ext).then(|| Self {
             path: path.to_path_buf(),
@@ -793,6 +808,9 @@ impl MediaKey {
     /// extension, shared by every file of that type. Reads no file, so also for folders where
     /// thumbnails and file icons aren't loaded (network shares).
     pub(crate) fn type_icon(entry: &Entry) -> Option<Self> {
+        if crate::standalone_pilot::ACTIVE {
+            return None;
+        }
         (wants_type_icon(entry)
             && (entry.is_cloud_placeholder() || !OWN_ICON.of(entry.extension())))
         .then(|| Self::of_type(entry.extension(), MediaKind::SystemIcon, 0))
@@ -817,6 +835,9 @@ impl MediaKey {
     /// themselves) and files that show their own icon, and without an extension. None at all with
     /// the system's icons.
     pub(crate) fn app_badge(entry: &Entry, px: u32) -> Option<Self> {
+        if crate::standalone_pilot::ACTIVE {
+            return None;
+        }
         if system_look::is_on() {
             return None;
         }
@@ -856,6 +877,9 @@ impl MediaKey {
     /// that preview, which stands in for it while the photo is read whole ([`MediaKind::Preview`]).
     /// `None` for anything else, a file small enough to be read whole at once included.
     pub(crate) fn preview(&self) -> Option<Self> {
+        if crate::standalone_pilot::ACTIVE {
+            return None;
+        }
         let jpeg = self
             .path
             .extension()
@@ -1284,6 +1308,9 @@ fn load_preview(
     preview: &MediaKey,
     tx: &flume::Sender<MediaEvent>,
 ) {
+    if crate::standalone_pilot::ACTIVE {
+        return;
+    }
     let photo = preview.photo();
     // In memory or in the cache folder: no need to touch the photo.
     if let Some(thumb) = thumb_cache().load(&photo.thumb_key(), || None) {
@@ -2397,6 +2424,9 @@ impl MediaStore {
     /// returns false, and a redraw follows once the background check finishes (drives are never
     /// probed on the UI thread).
     pub(crate) fn media_allowed(&mut self, dir: &Path) -> bool {
+        if crate::standalone_pilot::ACTIVE {
+            return false;
+        }
         let Some(root) = self.volume_of(dir) else {
             return false;
         };
@@ -2446,6 +2476,9 @@ impl MediaStore {
     /// are decoded right away while that stays within a few milliseconds, so scrolling back shows
     /// them in the same frame.
     pub(crate) fn want(&mut self, view: EntityId, keys: Vec<MediaKey>, cx: &mut Context<Self>) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         self.open_frame(cx);
         let start = Instant::now();
         for key in &keys {
@@ -2474,6 +2507,9 @@ impl MediaStore {
         keys: Vec<MediaKey>,
         cx: &mut Context<Self>,
     ) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         self.open_frame(cx);
         self.pins.want(view, true, keys);
     }
@@ -2700,6 +2736,9 @@ impl MediaStore {
     }
 
     fn apply_wanted(&mut self) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         let keys = self.pins.wanted();
         let (mut thumbs, mut icons, mut videos) = (Vec::new(), Vec::new(), Vec::new());
         let mut clouds = Vec::new();

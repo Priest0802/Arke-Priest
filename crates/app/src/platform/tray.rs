@@ -54,7 +54,11 @@ fn labels(update: Option<&str>) -> super::windows::tray::Labels {
     use rust_i18n::t;
     super::windows::tray::Labels {
         open: t!("tray.open").into_owned(),
-        takeover: t!("tray.takeover").into_owned(),
+        takeover: if crate::standalone_pilot::ACTIVE {
+            String::new()
+        } else {
+            t!("tray.takeover").into_owned()
+        },
         quit: t!("tray.quit").into_owned(),
         update: update.map(|version| t!("tray.update", version = version).into_owned()),
     }

@@ -46,6 +46,9 @@ impl Backend for SystemBackend {
         chord: &Chord,
         presses: flume::Sender<()>,
     ) -> Result<Box<dyn Any>, HotkeyError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(HotkeyError::Unsupported);
+        }
         crate::platform::hotkey::register(chord, presses).map(|r| Box::new(r) as Box<dyn Any>)
     }
 
@@ -84,6 +87,10 @@ pub(crate) fn follow(
     on_press: impl Fn(&mut App) + 'static,
     cx: &mut App,
 ) {
+    if crate::standalone_pilot::ACTIVE {
+        cx.set_global(State::default());
+        return;
+    }
     let (tx, rx) = flume::bounded::<()>(4);
     cx.spawn(async move |cx| {
         while rx.recv_async().await.is_ok() {
@@ -115,6 +122,9 @@ fn sync(
     presses: &flume::Sender<()>,
     cx: &mut App,
 ) {
+    if crate::standalone_pilot::ACTIVE {
+        return;
+    }
     let wanted = store
         .read(cx)
         .settings
@@ -233,6 +243,16 @@ mod tests {
             );
         });
         (fake, pressed)
+    }
+
+    #[cfg(all(windows, feature = "standalone-pilot"))]
+    #[gpui::test]
+    fn standalone_pilot_imported_hotkey_never_registers(cx: &mut TestAppContext) {
+        let (fake, pressed) = start(cx);
+        set_key(Some("alt-e"), cx);
+        assert!(fake.live.borrow().is_empty());
+        assert!(fake.presses.borrow().is_none());
+        assert_eq!(pressed.get(), 0);
     }
 
     #[gpui::test]

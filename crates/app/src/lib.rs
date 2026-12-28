@@ -166,6 +166,7 @@ mod shell;
 #[cfg(windows)]
 mod shell_host;
 mod spring;
+mod standalone_pilot;
 mod startup_wait;
 mod system_look;
 mod tags;
@@ -242,6 +243,46 @@ pub(crate) const INDEXD_ARG: &str = "--indexd";
 pub fn run() -> std::process::ExitCode {
     text_input::set_edit_labels(edit_label);
     let args = text_args();
+    if standalone_pilot::ENABLED {
+        let entry = standalone_pilot::classify_args(&args);
+        if entry == Some(standalone_pilot::Entry::Version) {
+            return cli::print_version();
+        }
+        // Construct the lexical sibling first; do not ask portable detection to
+        // inspect it until the fixed-volume, canonical package and fixture checks passed.
+        let data = std::env::current_exe().ok().and_then(|exe| {
+            exe.parent()
+                .map(|parent| parent.join(paths::PORTABLE_DATA_DIR))
+        });
+        let allowed = entry == Some(standalone_pilot::Entry::Window)
+            && cfg!(windows)
+            && std::env::vars_os().all(|(name, _)| {
+                standalone_pilot::permitted_environment_name(&name.to_string_lossy())
+            })
+            && standalone_pilot::permitted_package(data.as_deref())
+            && standalone_pilot::fixture_tree_plain()
+            && standalone_pilot::permitted_window_path(&args)
+            && paths::portable_dir() == data.as_deref()
+            && std::env::current_exe().is_ok_and(|exe| {
+                exe.file_name().is_some_and(|name| {
+                    name.to_string_lossy()
+                        .eq_ignore_ascii_case("greyhaven-explorer.exe")
+                })
+            });
+        if !allowed {
+            bench_index::console::attach();
+            bench_index::console::stderr(
+                "Greyhaven standalone pilot refused launch arguments, environment or data directory.\n",
+            );
+            return std::process::ExitCode::FAILURE;
+        }
+        #[cfg(windows)]
+        if !platform::sys::token_is_unelevated() {
+            bench_index::console::attach();
+            bench_index::console::stderr("Greyhaven standalone pilot refused elevated launch.\n");
+            return std::process::ExitCode::FAILURE;
+        }
+    }
     // Started by the system's permission prompt (Linux's `pkexec`), the program is only the
     // helper that runs an operation as administrator, before anything else is read or started.
     #[cfg(not(windows))]
@@ -253,6 +294,9 @@ pub fn run() -> std::process::ExitCode {
     }
     #[cfg(any(windows, target_os = "linux"))]
     if args.get(1).map(String::as_str) == Some(INDEXD_ARG) {
+        if crate::standalone_pilot::ACTIVE {
+            return std::process::ExitCode::FAILURE;
+        }
         return arke_indexd::cli::run(args[2..].to_vec(), Some(INDEXD_ARG));
     }
     // Before app_main: no log file (it would hold %LOCALAPPDATA%\Arke open), residency or window.
@@ -290,6 +334,23 @@ pub fn run() -> std::process::ExitCode {
         return code;
     }
     let mut args = parse_args();
+    if standalone_pilot::ENABLED {
+        if args.embedding {
+            return std::process::ExitCode::FAILURE;
+        }
+        args.resident = false;
+        args.background = false;
+        if args.path.is_none() {
+            args.path = standalone_pilot::fixture_root();
+        }
+        if !args
+            .path
+            .as_deref()
+            .is_some_and(standalone_pilot::allowed_fixture_path)
+        {
+            return std::process::ExitCode::FAILURE;
+        }
+    }
     // As the folder handler the shell hands over every folder, virtual ones included: what Arke
     // can't show goes to Explorer right away, before anything is initialized.
     // Not a place Arke wrote itself for a new window of its own (`instance::PLACE_ARG`).
@@ -355,6 +416,9 @@ pub fn run() -> std::process::ExitCode {
 /// coming back ([`open_request::hand_back`], #913): then nothing more is started, and that is
 /// logged once.
 fn hand_to_explorer(target: &str) {
+    if crate::standalone_pilot::ACTIVE {
+        return;
+    }
     match open_request::hand_back(target) {
         arke_core::takeover::Repeat::Go => {
             platform::sys::open_in_explorer(target);
@@ -389,11 +453,12 @@ fn hand_over_print_server(path: &Path) {
     reason = "Startup order (args, handoff to the resident process, window, settings-driven pieces) reads best top to bottom in one place"
 )]
 fn app_main(mut args: Args) {
-    if run_shell_host()
-        || run_thumb_host()
-        || run_video_host()
-        || run_phone_host()
-        || run_overlay_host()
+    if !standalone_pilot::ACTIVE
+        && (run_shell_host()
+            || run_thumb_host()
+            || run_video_host()
+            || run_phone_host()
+            || run_overlay_host())
     {
         return;
     }
@@ -473,12 +538,18 @@ fn app_main(mut args: Args) {
     // opens a window or takes over residency, which the new copy does instead. Not when COM started
     // this copy (`-Embedding`): COM waits for this process to register its class, so a copy
     // started elsewhere would leave the caller waiting.
-    if !args.embedding && platform::sys::restart_unguarded(settings::redirection_guard_by_policy) {
+    if !standalone_pilot::ENABLED
+        && !args.embedding
+        && platform::sys::restart_unguarded(settings::redirection_guard_by_policy)
+    {
         crashlog::flush(Duration::from_millis(200));
         return;
     }
     // Started by the installer (#414): the same, so what it opens doesn't stay tied to Setup.
-    if !args.embedding && platform::sys::restart_outside_setup(args.from_setup) {
+    if !standalone_pilot::ENABLED
+        && !args.embedding
+        && platform::sys::restart_outside_setup(args.from_setup)
+    {
         crashlog::flush(Duration::from_millis(200));
         return;
     }
@@ -498,7 +569,11 @@ fn app_main(mut args: Args) {
         crashlog::flush(Duration::from_millis(200));
         return;
     }
-    let linger = shell_window(&args);
+    let linger = if standalone_pilot::ENABLED {
+        None
+    } else {
+        shell_window(&args)
+    };
     let listener = if args.background || args.embedding {
         // Background launch: if a resident process exists we're not needed; otherwise become
         // resident without a window. Started by COM, the folders come through the class.
@@ -507,7 +582,9 @@ fn app_main(mut args: Args) {
             Some(_) if elevated => return,
             Some(listener) => Some(listener),
             None if args.embedding => {
-                platform::takeover::forward_until_idle();
+                if !crate::standalone_pilot::ACTIVE {
+                    platform::takeover::forward_until_idle();
+                }
                 return;
             }
             None => return,
@@ -577,10 +654,14 @@ fn app_main(mut args: Args) {
     // pane's own listing.
     let ahead = start_path
         .as_deref()
-        .filter(|_| !background && bench.is_none())
+        .filter(|_| !standalone_pilot::ACTIVE && !background && bench.is_none())
         .and_then(explorer::ahead::ColdStart::begin);
     // The folder verbs may call the resident Arke over COM (#340).
-    if resident && bench.is_none() && platform::takeover::registration_allowed() {
+    if !crate::standalone_pilot::ACTIVE
+        && resident
+        && bench.is_none()
+        && platform::takeover::registration_allowed()
+    {
         let _ = platform::takeover::serve();
     }
     log::info!(
@@ -669,13 +750,21 @@ fn app_main(mut args: Args) {
         follow_update_route(&store, cx);
         let remotes = remote_shell::start(&store, cx);
         let system: Arc<dyn shell::Shell> = Arc::new(SystemShell);
-        let archives = remote_shell::start_archives(Arc::clone(&system), &remotes, cx);
         let files = arke_remote::RoutingFs::new(Arc::new(RealFs), Arc::clone(&remotes));
-        let shell = remote_shell::RemoteShell::new(system, Arc::clone(&remotes));
-        let listed = Arc::clone(&archives);
+        let shell = remote_shell::RemoteShell::new(Arc::clone(&system), Arc::clone(&remotes));
+        let (files, shell) = if standalone_pilot::ACTIVE {
+            (
+                files.local_only(standalone_pilot::allowed_fixture_path),
+                shell,
+            )
+        } else {
+            let archives = remote_shell::start_archives(Arc::clone(&system), &remotes, cx);
+            let listed = Arc::clone(&archives);
+            (files.with_archives(listed), shell.with_archives(archives))
+        };
         let services = Services {
-            fs: Arc::new(files.with_archives(listed)),
-            shell: Arc::new(shell.with_archives(archives)),
+            fs: Arc::new(files),
+            shell: Arc::new(shell),
             remotes,
         };
         // What is tagged, next to the settings file; benchmarks keep it in memory only
@@ -686,19 +775,23 @@ fn app_main(mut args: Args) {
             tags::TagStore::init(tags::default_path(), Some(disk), cx);
         }
         // The integration API (`api.rs`): `WM_COPYDATA` to any window, and the resident pipe.
-        let api_queue = start_api(cx, &services);
-        if bench.is_none() {
+        let api_queue = if standalone_pilot::ENABLED {
+            flume::unbounded::<api::Action>().0
+        } else {
+            start_api(cx, &services)
+        };
+        if bench.is_none() && !standalone_pilot::ACTIVE {
             follow_drive_removals(cx, &services);
             recycle_bin::follow_bin_held(Arc::clone(&services.shell), Arc::clone(&services.fs), cx);
         }
-        if resident && bench.is_none() {
+        if resident && bench.is_none() && !standalone_pilot::ENABLED {
             install_tray(cx, &services, &store);
             follow_autostart_setting(&store, &services, cx);
             follow_takeover_setting(&store, &services, cx);
             follow_win_e_hook(&store, &services, cx);
         }
         // The key that brings Arke forward from any program (#293); none is set by default.
-        if bench.is_none() {
+        if bench.is_none() && !standalone_pilot::ENABLED {
             let services = services.clone();
             global_hotkey::follow(
                 &store,
@@ -709,14 +802,20 @@ fn app_main(mut args: Args) {
         }
         // The shell registration follows the setting in every process that is running, resident
         // or not; only the resident Arke decides whether the folder verbs call it.
-        if bench.is_none() {
+        if bench.is_none() && !standalone_pilot::ENABLED {
             platform::takeover::follow_registration(&store, resident, cx);
         }
         if bench.is_none() {
-            follow_jump_list(&store, cx);
-            follow_menu_learning(&store, cx);
-            follow_start_menu_setting(&store, &services, cx);
-            follow_pin_identity(&store, &services, cx);
+            if !standalone_pilot::ENABLED {
+                follow_jump_list(&store, cx);
+            }
+            if !standalone_pilot::ACTIVE {
+                follow_menu_learning(&store, cx);
+            }
+            if !standalone_pilot::ENABLED {
+                follow_start_menu_setting(&store, &services, cx);
+                follow_pin_identity(&store, &services, cx);
+            }
         }
         // Global search: index only when enabled; not during benchmarks.
         if bench.is_none() {
@@ -737,7 +836,9 @@ fn app_main(mut args: Args) {
             update_quiet::mark_resident(resident, background);
             cx.on_app_quit(|cx| {
                 // Before the update goes in, which uses up why Arke quits.
-                platform::takeover::give_back_on_quit(update_quiet::quit_reason(), cx);
+                if !standalone_pilot::ENABLED {
+                    platform::takeover::give_back_on_quit(update_quiet::quit_reason(), cx);
+                }
                 update_quiet::on_quit(cx);
                 platform::sys::before_quit();
                 // The process ends right after: the last lines (why it quit) go in the file first.
@@ -807,9 +908,13 @@ fn app_main(mut args: Args) {
         if !benchmarking {
             // After the first window: gives caches back when the system is short of memory.
             low_memory::watch(cx);
-            prewarm_shell_host();
+            if !standalone_pilot::ACTIVE {
+                prewarm_shell_host();
+            }
             // What the system drive's Recycle Bin holds, for the first delete (#379).
-            platform::sys::warm_up_recycle_bin();
+            if !standalone_pilot::ACTIVE {
+                platform::sys::warm_up_recycle_bin();
+            }
             // How pinned Windows commands looked, for the first menu (#278), and what the menus
             // had.
             let settings = &settings::SettingsStore::global(cx).read(cx).settings;

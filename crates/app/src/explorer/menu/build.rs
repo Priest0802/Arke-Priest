@@ -909,7 +909,7 @@ impl Explorer {
                 C::ExtractHere,
             ));
         }
-        if single && !*is_dir && is_backdrop_image(&name) {
+        if !crate::standalone_pilot::ACTIVE && single && !*is_dir && is_backdrop_image(&name) {
             entries.push(MenuEntry::Separator);
             entries.push(item(
                 lab("set_bg", t!("menu.set_background")),
@@ -919,7 +919,11 @@ impl Explorer {
         }
         // Settings backup. Whether it's really an Arke backup is checked in the background on
         // import.
-        if single && !*is_dir && name.to_lowercase().ends_with(".json") {
+        if !crate::standalone_pilot::ACTIVE
+            && single
+            && !*is_dir
+            && name.to_lowercase().ends_with(".json")
+        {
             entries.push(MenuEntry::Separator);
             entries.push(item(
                 lab("import", t!("menu.import_settings")),
@@ -939,11 +943,13 @@ impl Explorer {
                 None,
                 C::Compress,
             ));
-            entries.push(item(
-                lab("move_new", t!("menu.move_to_new_folder")),
-                None,
-                C::MoveToNewFolder,
-            ));
+            if !crate::standalone_pilot::ACTIVE {
+                entries.push(item(
+                    lab("move_new", t!("menu.move_to_new_folder")),
+                    None,
+                    C::MoveToNewFolder,
+                ));
+            }
         }
         // Split view: Alt+C / Alt+M are hard to find from the keyboard alone.
         if self.pane.peer.is_some() {
@@ -986,7 +992,7 @@ impl Explorer {
         }
         // Apps the user added, single selection only: a folder's as rows of their own, a file's
         // in its "Open with" submenu (#821).
-        if single && *is_dir {
+        if !crate::standalone_pilot::ACTIVE && single && *is_dir {
             for (ix, app) in apps.iter().enumerate() {
                 entries.push(item(
                     t!("menu.open_with", name = app.name.as_str()),
@@ -1030,7 +1036,9 @@ impl Explorer {
                     C::OpenFileLocation,
                 ));
             }
-            entries.push(super::open_with::open_with_submenu(apps));
+            if !crate::standalone_pilot::ACTIVE {
+                entries.push(super::open_with::open_with_submenu(apps));
+            }
             // A file can be a favorite too (#348), a row of the sidebar's list that opens it.
             entries.push(item(file_pin_label(pinned), None, C::TogglePin));
         }
@@ -1065,8 +1073,8 @@ impl Explorer {
             MenuEntry::Separator,
             MenuEntry::Actions(
                 [
-                    action(lab("cut", t!("menu.cut")), C::Cut, true),
-                    action(lab("copy", t!("menu.copy")), C::Copy, true),
+                    action(lab("cut", t!("menu.cut")), C::Cut, !crate::standalone_pilot::ACTIVE),
+                    action(lab("copy", t!("menu.copy")), C::Copy, !crate::standalone_pilot::ACTIVE),
                     // Works on multiple items too: renames all selected to "name (1)",
                     // "name (2)", ...
                     action(lab("rename", t!("menu.rename")), C::Rename, true),
@@ -1074,7 +1082,7 @@ impl Explorer {
                 .into_iter()
                 // The shelf's list deletes nothing: Delete takes items off it.
                 .chain(
-                    (!on_shelf).then(|| action(lab("delete", t!("menu.delete")), C::Delete, true)),
+                    (!on_shelf && !crate::standalone_pilot::ACTIVE).then(|| action(lab("delete", t!("menu.delete")), C::Delete, true)),
                 )
                 .collect(),
             ),

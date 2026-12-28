@@ -331,7 +331,12 @@ fn main() {
     });
     let channel = env_or("ARKE_CHANNEL", || "dev".into());
     let commit = env_or("ARKE_COMMIT", git_commit);
-    let repo = env_or("ARKE_RELEASES_REPO", String::new);
+    let pilot = std::env::var_os("CARGO_FEATURE_STANDALONE_PILOT").is_some();
+    let repo = if pilot {
+        String::new()
+    } else {
+        env_or("ARKE_RELEASES_REPO", String::new)
+    };
     println!("cargo:rustc-env=ARKE_VERSION={version}");
     println!("cargo:rustc-env=ARKE_CHANNEL={channel}");
     println!("cargo:rustc-env=ARKE_COMMIT={commit}");
@@ -383,9 +388,25 @@ fn main() {
         .map(u32::to_string)
         .collect::<Vec<_>>()
         .join(",");
-    let icon = manifest.join("assets/brand/arke.ico");
+    let icon = if pilot {
+        manifest.join("../../design/greyhaven-explorer/greyhaven-explorer.ico")
+    } else {
+        manifest.join("assets/brand/arke.ico")
+    };
+    if pilot {
+        println!("cargo:rerun-if-changed={}", icon.display());
+    }
     let template = std::fs::read_to_string(manifest.join("arke.rc"))
         .unwrap_or_else(|err| panic!("cannot read arke.rc: {err}"));
+    let template = if pilot {
+        template
+            .replace("Arke contributors", "Greyhaven Explorer, based on Arke")
+            .replace("\"Arke\"", "\"Greyhaven Explorer\"")
+            .replace("arke.exe", "greyhaven-explorer.exe")
+            .replace("\"arke\"", "\"greyhaven-explorer\"")
+    } else {
+        template
+    };
     let rc = template
         .replace("@ICON@", &icon.display().to_string().replace('\\', "/"))
         .replace("@FILEVERSION@", &file_version)

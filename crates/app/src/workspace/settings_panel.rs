@@ -609,6 +609,9 @@ impl Workspace {
     /// Browse button: the Windows "Open" dialog (in its own process, owned by this window) on a
     /// background thread; the chosen file is applied when it closes.
     pub(super) fn browse(&mut self, what: Browse, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         let settings = SettingsStore::global(cx).read(cx).settings.clone();
         let downloads = self
             .active_view()
@@ -630,6 +633,9 @@ impl Workspace {
     }
 
     fn picked(&self, what: Browse, path: PathBuf, cx: &mut Context<Self>) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         match what {
             Browse::BackgroundImage => set(cx, |s| s.background_image = Some(path)),
             Browse::OpenWithProgram => set(cx, |s| {

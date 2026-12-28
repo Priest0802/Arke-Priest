@@ -218,6 +218,9 @@ impl RemoteShell {
     /// `path` as one the system can be given: itself, or the copy of a file in an archive. `ask`:
     /// the user may be asked for its password.
     pub(super) fn local<'p>(&self, path: &'p Path, ask: bool) -> Result<Cow<'p, Path>, ShellError> {
+        if crate::standalone_pilot::ACTIVE && !crate::standalone_pilot::allowed_fixture_path(path) {
+            return Err(ShellError::Unsupported);
+        }
         if !in_archive(path) {
             return on_disk(path).map(|()| Cow::Borrowed(path));
         }

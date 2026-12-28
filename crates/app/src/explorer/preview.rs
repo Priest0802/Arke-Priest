@@ -443,6 +443,9 @@ impl Explorer {
     /// would contradict the status line. Quick Look follows the cursor regardless, since Space on
     /// the cursor item asks for it explicitly.
     fn preview_target(&self) -> Option<(PathBuf, Entry)> {
+        if crate::standalone_pilot::ACTIVE {
+            return None;
+        }
         self.item_target(self.quick_look.open)
     }
 
@@ -498,6 +501,9 @@ impl Explorer {
     /// Hands the preview this pane's state; it redraws only if that changed. The item's icon is
     /// asked for while drawing ([`Self::sync_preview`]): here the one handed over last stays.
     pub(super) fn push_preview_props(&mut self, cx: &mut Context<Self>) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         let mut props = self.preview_props();
         props.icon = self.preview.read(cx).props.icon.clone();
         self.preview.update(cx, |p, cx| p.set_props(props, cx));
@@ -559,6 +565,9 @@ impl Explorer {
     /// Called on every render: when the preview is open and the cursor moved to another item,
     /// the preview reads it.
     pub(super) fn sync_preview(&mut self, cx: &mut Context<Self>) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         let mut props = self.preview_props();
         // Asked of the media cache while drawing, with the list's own pictures.
         props.icon = self.preview_icon(cx);
@@ -591,6 +600,9 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         match event {
             PreviewEvent::Open {
                 path,
@@ -637,6 +649,9 @@ impl Explorer {
     /// Ctrl+C: the text selected in the preview, while there is some (#273); `false` leaves the
     /// key to the files.
     pub(super) fn copy_preview_text(&self, cx: &gpui::App) -> bool {
+        if crate::standalone_pilot::ACTIVE {
+            return false;
+        }
         self.preview.read(cx).copy_text()
     }
 
@@ -651,6 +666,9 @@ impl Explorer {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         pane::toggle_info(cx);
     }
 
@@ -753,6 +771,9 @@ impl Explorer {
 
     /// Starts or closes the video Quick Look shows (see [`PreviewPane::sync_video`]).
     pub(super) fn sync_video(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         self.preview.update(cx, |p, cx| p.sync_video(window, cx));
     }
 
@@ -784,6 +805,9 @@ impl Explorer {
     /// (`external.rs`). When neither works (exe gone, a pipe that isn't there and no fallback, a
     /// setting it can't read), Arke's Quick Look opens instead.
     pub(super) fn space_preview(&mut self, cx: &mut Context<Self>) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         let program = crate::external::Preview::parse(
             &crate::settings::SettingsStore::global(cx)
                 .read(cx)
@@ -890,6 +914,9 @@ impl Explorer {
     /// Space: toggle Quick Look. Closing fades the card out; the item (and zoom) stay until the
     /// fade is over so the ghost doesn't change under it.
     pub(super) fn toggle_quick_look(&mut self, cx: &mut Context<Self>) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         self.quick_look.open = !self.quick_look.open;
         if self.quick_look.open {
             self.quick_look.closing = None;
@@ -1118,6 +1145,9 @@ impl Explorer {
     }
 
     pub(super) fn render_preview_pane(&self) -> Option<AnyElement> {
+        if crate::standalone_pilot::ACTIVE {
+            return None;
+        }
         if !self.preview_shown() {
             return None;
         }
