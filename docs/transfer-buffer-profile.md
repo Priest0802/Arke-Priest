@@ -92,7 +92,9 @@ using the explicit profile arm.
    inconclusive; the ordinary smoke remains 750 ms. Verify exact
    requested/removed/attempted flags, retry count, zero successful API calls,
    and exactly one existing native CANCEL callback for the same claimed
-   attempt/context with zero unmatched callbacks;
+   attempt/context with zero unmatched callbacks. Require that exact claimed
+   attempt's actual native HRESULT class to be ERROR_REQUEST_ABORTED, not
+   aggregate Cancelled, a successful API return or another error;
    no destination flush or performance comparison in this
    tier. Completion before cancellation or either deadline cancel is
    inconclusive and stops, not retried or called successful. Separate GUI

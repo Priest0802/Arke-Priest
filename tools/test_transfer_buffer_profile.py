@@ -27,7 +27,12 @@ def metrics(policy, size=512, fallback=False, cancel=False):
                       successes_without_unbuffered=buffered if not cancel else 0,
                       fallback_attempts=int(fallback),
                       matched_cancel_callbacks=1 if cancel else 0,
-                      unmatched_cancel_callbacks=0)
+                      unmatched_cancel_callbacks=0,
+                      unmatched_no_active_attempt=0, unmatched_context=0, unmatched_no_claim=0,
+                      unmatched_attempt_serial=0, request_aborted_returns=1 if cancel else 0,
+                      other_error_returns=int(fallback), claimed_success_returns=0,
+                      claimed_request_aborted_returns=1 if cancel else 0,
+                      claimed_other_error_returns=0)
     return dict(schema=1, backend="ifileoperation" if policy == "native" else "arke",
                 mode="cancel" if cancel else "copy", outcome="cancelled" if cancel else "done", error=None,
                 elapsed_seconds=1.0, bytes=size*b.MIB, files=1,
@@ -100,6 +105,31 @@ class ProfileProtocol(unittest.TestCase):
             done["copyfile2"]["matched_cancel_callbacks"] = 1
             with self.assertRaises(ValueError):
                 b.validate_profile_metrics(done, policy, 512*b.MIB, False)
+
+    def test_exact_claimed_hresult_and_independent_callback_reason(self):
+        base = metrics("existing", cancel=True)
+        self.assertEqual(b.classify_profile_count_evidence(base["copyfile2"]),
+                         ("CLAIMED_REQUEST_ABORTED", "EXACT_MATCH"))
+        cases = [
+            ({"matched_cancel_callbacks":0}, "CLAIMED_REQUEST_ABORTED", "ZERO"),
+            ({"matched_cancel_callbacks":3}, "CLAIMED_REQUEST_ABORTED", "DUPLICATE"),
+            ({"unmatched_cancel_callbacks":1,"unmatched_context":1}, "CLAIMED_REQUEST_ABORTED", "UNMATCHED_CONTEXT"),
+            ({"unmatched_cancel_callbacks":1,"unmatched_attempt_serial":1}, "CLAIMED_REQUEST_ABORTED", "UNMATCHED_ATTEMPT_SERIAL"),
+            ({"unmatched_cancel_callbacks":1,"unmatched_no_claim":1}, "CLAIMED_REQUEST_ABORTED", "UNMATCHED_NO_CLAIM"),
+            ({"unmatched_cancel_callbacks":1,"unmatched_no_active_attempt":1}, "CLAIMED_REQUEST_ABORTED", "UNMATCHED_NO_ACTIVE_ATTEMPT"),
+            ({"unmatched_cancel_callbacks":2,"unmatched_context":1,"unmatched_no_claim":1}, "CLAIMED_REQUEST_ABORTED", "UNMATCHED_MIXED"),
+            ({"claimed_request_aborted_returns":0}, "UNCLAIMED_REQUEST_ABORTED", "EXACT_MATCH"),
+            ({"request_aborted_returns":0,"claimed_request_aborted_returns":0,"other_error_returns":1,"claimed_other_error_returns":1}, "CLAIMED_OTHER_ERROR", "EXACT_MATCH"),
+            ({"request_aborted_returns":0,"claimed_request_aborted_returns":0,"successes_with_unbuffered":1,"claimed_success_returns":1,"matched_cancel_callbacks":0}, "CLAIMED_SUCCESS", "ZERO"),
+            ({"claimed_request_aborted_returns":True}, "MALFORMED", "EXACT_MATCH"),
+            ({"unmatched_cancel_callbacks":1}, "CLAIMED_REQUEST_ABORTED", "MALFORMED"),
+        ]
+        for updates, returned, callback in cases:
+            row=copy.deepcopy(base)
+            row["copyfile2"].update(updates)
+            self.assertEqual(b.classify_profile_count_evidence(row["copyfile2"]), (returned,callback))
+            with self.assertRaises(ValueError):
+                b.validate_profile_metrics(row,"existing",512*b.MIB,True)
 
     def test_cancel_no_flush_and_explicit_opt_in(self):
         r = metrics("buffered",cancel=True)

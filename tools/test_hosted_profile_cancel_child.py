@@ -66,6 +66,12 @@ class Boundary(unittest.TestCase):
             lambda d: d["rows"][0]["copyfile2"].update(matched_cancel_callbacks=2),
             lambda d: d["rows"][0]["copyfile2"].update(unmatched_cancel_callbacks=1),
             lambda d: d["rows"][0]["copyfile2"].update(matched_cancel_callbacks=True),
+            lambda d: d["rows"][0]["copyfile2"].update(claimed_request_aborted_returns=0),
+            lambda d: d["rows"][0]["copyfile2"].update(request_aborted_returns=0,claimed_request_aborted_returns=0,
+                                                       other_error_returns=1,claimed_other_error_returns=1),
+            lambda d: d["rows"][0]["copyfile2"].update(request_aborted_returns=0,claimed_request_aborted_returns=0,
+                                                       successes_with_unbuffered=1,claimed_success_returns=1,
+                                                       matched_cancel_callbacks=0),
             lambda d: d["rows"][0].update(cancel_progress_bytes=0),
             lambda d: d["rows"][0].update(cancel_progress_bytes=child.TOTAL),
             lambda d: d["rows"][0].update(cancel_latency_seconds=True),
@@ -203,7 +209,10 @@ class Boundary(unittest.TestCase):
         self.assertEqual(child.validate_diagnostic(good), good)
         for bad in (dict(good, verified_arms=3), dict(good, reason="private"),
                     dict(good, stage="environment"), dict(good, first_unverified_arm="bad"),
-                    dict(good, secret="value"), dict(good, verified_arms=True)):
+                    dict(good, secret="value"), dict(good, verified_arms=True),
+                    dict(good, native_return_evidence="CLAIMED_OTHER_ERROR"),
+                    dict(good, callback_evidence="DUPLICATE"),
+                    dict(good, schema=1)):
             with self.assertRaises(ValueError):
                 child.validate_diagnostic(bad)
 

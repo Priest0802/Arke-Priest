@@ -1989,7 +1989,12 @@ fn copy_asking(
             std::ptr::from_ref(chunks) as usize,
         );
         let result = unsafe { CopyFile2(&src, &dst, Some(&raw const params)) };
-        buffer_profile::call(profile_paths.0, profile_paths.1, flags, result.is_ok());
+        buffer_profile::call(
+            profile_paths.0,
+            profile_paths.1,
+            flags,
+            buffer_profile::NativeReturn::classify(&result),
+        );
         result
     }
     #[cfg(not(test))]

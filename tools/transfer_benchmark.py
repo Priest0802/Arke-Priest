@@ -311,6 +311,84 @@ def parse_metrics(stdout: str, *, test_name: str = BENCH_TEST_NAME) -> dict:
 
 
 
+PROFILE_COUNT_FIELDS = frozenset({
+    "default_requested_unbuffered", "policy_removed_unbuffered",
+    "calls_with_unbuffered", "calls_without_unbuffered",
+    "successes_with_unbuffered", "successes_without_unbuffered", "fallback_attempts",
+    "matched_cancel_callbacks", "unmatched_cancel_callbacks",
+    "unmatched_no_active_attempt", "unmatched_context", "unmatched_no_claim", "unmatched_attempt_serial",
+    "request_aborted_returns", "other_error_returns",
+    "claimed_success_returns", "claimed_request_aborted_returns", "claimed_other_error_returns",
+})
+CALLBACK_COUNT_FIELDS = frozenset({
+    "matched_cancel_callbacks", "unmatched_cancel_callbacks", "unmatched_no_active_attempt",
+    "unmatched_context", "unmatched_no_claim", "unmatched_attempt_serial",
+})
+RETURN_EVIDENCE = frozenset({
+    "MALFORMED", "NO_RETURN", "CLAIMED_REQUEST_ABORTED", "CLAIMED_SUCCESS",
+    "CLAIMED_OTHER_ERROR", "OTHER_ATTEMPT_SUCCESS", "UNCLAIMED_REQUEST_ABORTED",
+    "UNCLAIMED_OTHER_ERROR",
+})
+CALLBACK_EVIDENCE = frozenset({
+    "MALFORMED", "ZERO", "EXACT_MATCH", "DUPLICATE", "UNMATCHED_NO_ACTIVE_ATTEMPT",
+    "UNMATCHED_CONTEXT", "UNMATCHED_NO_CLAIM", "UNMATCHED_ATTEMPT_SERIAL", "UNMATCHED_MIXED",
+})
+
+
+def classify_profile_count_evidence(counts: object) -> tuple[str, str]:
+    """Only two fixed diagnostic enums, no arbitrary values or raw HRESULT."""
+    if type(counts) is not dict or set(counts) != PROFILE_COUNT_FIELDS:
+        return "MALFORMED", "MALFORMED"
+    # Native calls are bounded to two; diagnostic callback cardinality may
+    # legitimately exceed two. Classify bounded repeats without weakening
+    # the strict report gate's exact-one/zero unmatched requirement.
+    return_fields = PROFILE_COUNT_FIELDS - CALLBACK_COUNT_FIELDS
+    if any(type(counts[k]) is not int or not 0 <= counts[k] <= 2 for k in return_fields):
+        returned = "MALFORMED"
+    else:
+        calls = counts["calls_with_unbuffered"] + counts["calls_without_unbuffered"]
+        success = counts["successes_with_unbuffered"] + counts["successes_without_unbuffered"]
+        aborted, other = counts["request_aborted_returns"], counts["other_error_returns"]
+        cs, ca, co = (counts["claimed_success_returns"], counts["claimed_request_aborted_returns"],
+                      counts["claimed_other_error_returns"])
+        if (success + aborted + other != calls or cs + ca + co > 1
+                or cs > success or ca > aborted or co > other):
+            returned = "MALFORMED"
+        elif cs:
+            returned = "CLAIMED_SUCCESS"
+        elif success:
+            returned = "OTHER_ATTEMPT_SUCCESS"
+        elif ca:
+            returned = "CLAIMED_REQUEST_ABORTED"
+        elif co:
+            returned = "CLAIMED_OTHER_ERROR"
+        elif aborted:
+            returned = "UNCLAIMED_REQUEST_ABORTED"
+        elif other:
+            returned = "UNCLAIMED_OTHER_ERROR"
+        else:
+            returned = "NO_RETURN"
+    if any(type(counts[k]) is not int or not 0 <= counts[k] <= 1024 for k in CALLBACK_COUNT_FIELDS):
+        callback = "MALFORMED"
+    else:
+        buckets = ("unmatched_no_active_attempt", "unmatched_context",
+                   "unmatched_no_claim", "unmatched_attempt_serial")
+        active = [name for name in buckets if counts[name]]
+        if sum(counts[k] for k in buckets) != counts["unmatched_cancel_callbacks"]:
+            callback = "MALFORMED"
+        elif len(active) > 1:
+            callback = "UNMATCHED_MIXED"
+        elif active:
+            callback = active[0].upper()
+        elif counts["matched_cancel_callbacks"] == 0:
+            callback = "ZERO"
+        elif counts["matched_cancel_callbacks"] == 1:
+            callback = "EXACT_MATCH"
+        else:
+            callback = "DUPLICATE"
+    return returned, callback
+
+
 def validate_profile_metrics(row: dict, policy: str, size: int, cancel: bool) -> None:
     if row.get("buffer_policy") != policy:
         raise ValueError("profile policy mismatch")
@@ -321,13 +399,10 @@ def validate_profile_metrics(row: dict, policy: str, size: int, cancel: bool) ->
         if counts is not None or paths != []:
             raise ValueError("native API must not claim CopyFile2 flags")
     else:
-        names = {"default_requested_unbuffered", "policy_removed_unbuffered",
-                 "calls_with_unbuffered", "calls_without_unbuffered",
-                 "successes_with_unbuffered", "successes_without_unbuffered", "fallback_attempts",
-                 "matched_cancel_callbacks", "unmatched_cancel_callbacks"}
-        if (type(counts) is not dict or set(counts) != names or
-                any(type(n) is not int or not 0 <= n <= 2 for n in counts.values())):
-            raise ValueError("invalid profile flag evidence")
+        returned, callback = classify_profile_count_evidence(counts)
+        if (returned == "MALFORMED" or callback == "MALFORMED"
+                or any(type(n) is not int or not 0 <= n <= 2 for n in counts.values())):
+            raise ValueError("invalid profile flag/return/callback evidence")
         requests = counts["default_requested_unbuffered"]
         removed = counts["policy_removed_unbuffered"]
         unbuffered = counts["calls_with_unbuffered"]
@@ -346,13 +421,20 @@ def validate_profile_metrics(row: dict, policy: str, size: int, cancel: bool) ->
                 or (fallbacks and counts["successes_with_unbuffered"])):
             raise ValueError("profile did not establish exact fast-copy policy")
         if done:
-            if (counts["matched_cancel_callbacks"] or counts["unmatched_cancel_callbacks"]
+            if (callback != "ZERO" or returned != "OTHER_ATTEMPT_SUCCESS"
+                    or counts["request_aborted_returns"] != 0
+                    or counts["other_error_returns"] != fallbacks
+                    or counts["claimed_success_returns"] or counts["claimed_request_aborted_returns"]
+                    or counts["claimed_other_error_returns"]
                     or successes != 1 or (fallbacks and not counts["successes_without_unbuffered"])):
                 raise ValueError("profile copy did not establish successful API policy")
         elif not cancel or row.get("outcome") != "cancelled" or successes != 0:
             raise ValueError("profile cancellation did not establish failed API attempt")
-        elif counts["matched_cancel_callbacks"] != 1 or counts["unmatched_cancel_callbacks"] != 0:
+        elif callback != "EXACT_MATCH":
             raise ValueError("profile cancellation lacks exactly one matching native cancel callback")
+        elif (returned != "CLAIMED_REQUEST_ABORTED" or counts["request_aborted_returns"] != 1
+              or counts["other_error_returns"] != fallbacks):
+            raise ValueError("profile cancellation lacks exact claimed native REQUEST_ABORTED return")
     if cancel and not done:
         latency = row.get("cancel_latency_seconds")
         progressed = row.get("cancel_progress_bytes")

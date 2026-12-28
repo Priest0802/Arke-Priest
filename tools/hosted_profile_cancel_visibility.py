@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hosted_profile_cancel_child as child
 import hosted_transfer_child as shared
 
-PREFIX = "ARKE_PROFILE_CANCEL_DIAGNOSTIC_V1 "
+PREFIX = "ARKE_PROFILE_CANCEL_DIAGNOSTIC_V2 "
 PARENT_STAGES = {
     "PARENT_GUARD", "PARENT_SCRATCH", "PARENT_INPUTS", "PARENT_ACCOUNT", "PARENT_ACL",
     "PARENT_PAYLOAD", "PARENT_ENVIRONMENT", "PARENT_COMMAND_LINE", "PARENT_LAUNCH",
@@ -57,12 +57,13 @@ def public_diagnostic(evidence, parent_return):
     """Reconstruct an allowlisted status. Never echo a raw file or exception."""
     shared.require(parent_return in {"succeeded", "failed"})
     result = {
-        "schema": 1, "gate": "STOPPED",
+        "schema": 2, "gate": "STOPPED",
         "parent_return": parent_return,
         "parent_stage": "PARENT_STAGE_UNAVAILABLE",
         "status": "NO_VALIDATED_STATUS",
         "evidence": "EVIDENCE_DIRECTORY_REJECTED",
         "child_stage": None, "child_reason": None,
+        "native_return_evidence": None, "callback_evidence": None,
         "verified_arms": None, "first_unverified_arm": None,
         "verified_prefix": [],
     }
@@ -93,6 +94,8 @@ def public_diagnostic(evidence, parent_return):
     # arbitrary child output. Prefix labels are reconstructed from fixed PLAN.
     result.update(evidence="VALIDATED_STATUS_AND_DIAGNOSTIC",
                   child_stage=diag["stage"], child_reason=diag["reason"],
+                  native_return_evidence=diag["native_return_evidence"],
+                  callback_evidence=diag["callback_evidence"],
                   verified_arms=diag["verified_arms"],
                   first_unverified_arm=diag["first_unverified_arm"],
                   verified_prefix=["/".join(arm[1:]) for arm in child.PLAN[:diag["verified_arms"]]])

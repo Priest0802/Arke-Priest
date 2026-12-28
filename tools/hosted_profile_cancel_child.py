@@ -31,7 +31,7 @@ STAGES = ("environment", "token", "binary_preflight", "fixture_preflight",
 REASONS = {"ENVIRONMENT_REJECTED", "TOKEN_REJECTED", "BINARY_PATH_OR_HASH",
            "TEMP_ROOT_OR_FIXTURE_REJECTED", "DISCOVERY_REJECTED", "PROFILE_SUPERVISOR_FAILED",
            "PROFILE_ROW_INVALID", "NO_RECORDED_ARM", "PREPARATION_ONLY",
-           "PROGRESS_DEADLINE", "CANCEL_CALLBACK_UNVERIFIED",
+           "PROGRESS_DEADLINE", "CANCEL_CALLBACK_UNVERIFIED", "NATIVE_RETURN_UNVERIFIED",
            "COMPLETED_BEFORE_CANCEL", "CANCEL_LATENCY_INVALID", "POLICY_EVIDENCE_REJECTED",
            "NATIVE_CHILD_TIMEOUT", "NATIVE_PROCESS_NONZERO", "NATIVE_RESULT_INVALID",
            "NATIVE_PROTOCOL_REJECTED", "NATIVE_PROGRESS_UNVERIFIED",
@@ -117,14 +117,19 @@ def validate_report(envelope, candidate_hash, baseline_hash):
 
 
 def diagnostic(stage, reason, verified=0):
-    return {"schema": 1, "stage": stage, "reason": reason, "verified_arms": verified,
-            "first_unverified_arm": None if verified == len(PLAN) else "/".join(PLAN[verified][1:])}
+    # Evidence describes the first unverified arm, or all four only after
+    # successful full validation. Missing evidence is unknown, not zero.
+    complete = stage == "complete" and reason == "SUCCESS" and verified == len(PLAN)
+    return {"schema": 2, "stage": stage, "reason": reason, "verified_arms": verified,
+            "first_unverified_arm": None if verified == len(PLAN) else "/".join(PLAN[verified][1:]),
+            "native_return_evidence": "CLAIMED_REQUEST_ABORTED" if complete else None,
+            "callback_evidence": "EXACT_MATCH" if complete else None}
 
 
 def validate_diagnostic(d):
-    shared.keys(d, "schema stage reason verified_arms first_unverified_arm")
+    shared.keys(d, "schema stage reason verified_arms first_unverified_arm native_return_evidence callback_evidence")
     n = d["verified_arms"]
-    shared.require(type(d["schema"]) is int and d["schema"] == 1 and d["stage"] in STAGES
+    shared.require(type(d["schema"]) is int and d["schema"] == 2 and d["stage"] in STAGES
                    and d["reason"] in REASONS and type(n) is int and 0 <= n <= len(PLAN)
                    and d["first_unverified_arm"] == (None if n == len(PLAN) else "/".join(PLAN[n][1:])))
     shared.require(d["stage"] in ("harness", "result_schema", "complete") or n == 0)
@@ -142,17 +147,31 @@ def validate_diagnostic(d):
         "complete": {"SUCCESS"},
     }
     shared.require(d["reason"] in reasons[d["stage"]])
+    returned, callback = d["native_return_evidence"], d["callback_evidence"]
+    shared.require((returned is None and callback is None)
+                   or (type(returned) is str and returned in bench.RETURN_EVIDENCE
+                       and type(callback) is str and callback in bench.CALLBACK_EVIDENCE))
     if d["stage"] == "complete":
-        shared.require(n == len(PLAN))
+        shared.require(n == len(PLAN) and returned == "CLAIMED_REQUEST_ABORTED" and callback == "EXACT_MATCH")
+    elif d["stage"] != "harness":
+        shared.require(returned is None and callback is None)
+    if d["reason"] == "CANCEL_CALLBACK_UNVERIFIED":
+        shared.require(callback is not None and callback != "EXACT_MATCH")
+    if d["reason"] == "NATIVE_RETURN_UNVERIFIED":
+        shared.require(returned is not None and returned != "CLAIMED_REQUEST_ABORTED" and callback == "EXACT_MATCH")
     return d
 
 
-def failure_reason(session, row, arm):
+def failure_reason(session, row, arm, evidence=None):
     # Examine only an exact synthetic native log, and emit only fixed reason
     # codes. No arbitrary strings, paths, raw records, or numerical samples.
     if row.get("outcome") == "timeout":
         return "NATIVE_CHILD_TIMEOUT"
     if row.get("outcome") == "done":
+        if evidence is not None:
+            returned, callback = bench.classify_profile_count_evidence(row.get("copyfile2"))
+            evidence["native_return_evidence"] = returned
+            evidence["callback_evidence"] = callback
         return "COMPLETED_BEFORE_CANCEL"
     # Known exact supervisor messages or reviewed fixed prefixes only.
     # They classify a boundary, never publish the message or its path.
@@ -177,6 +196,12 @@ def failure_reason(session, row, arm):
             result = bench.parse_metrics(shared.read_bounded(log), test_name=bench.PROFILE_TEST_NAME)
         except (OSError, ValueError, TypeError, KeyError, OverflowError):
             return "NATIVE_PROTOCOL_REJECTED"
+        # Derive these two independent enums from exact counters, before
+        # selecting a single primary reason. Never copy raw fields.
+        returned, callback = bench.classify_profile_count_evidence(result.get("copyfile2"))
+        if evidence is not None:
+            evidence["native_return_evidence"] = returned
+            evidence["callback_evidence"] = callback
         if result.get("outcome") == "done":
             return "COMPLETED_BEFORE_CANCEL"
         if result.get("outcome") != "cancelled":
@@ -191,12 +216,10 @@ def failure_reason(session, row, arm):
         latency = result.get("cancel_latency_seconds")
         if type(latency) not in (float, int) or not math.isfinite(latency) or not 0 <= latency <= 3:
             return "CANCEL_LATENCY_INVALID"
-        counts = result.get("copyfile2")
-        if (type(counts) is not dict or type(counts.get("matched_cancel_callbacks")) is not int
-                or counts["matched_cancel_callbacks"] != 1
-                or type(counts.get("unmatched_cancel_callbacks")) is not int
-                or counts["unmatched_cancel_callbacks"] != 0):
+        if callback != "EXACT_MATCH":
             return "CANCEL_CALLBACK_UNVERIFIED"
+        if returned != "CLAIMED_REQUEST_ABORTED":
+            return "NATIVE_RETURN_UNVERIFIED"
         try:
             bench.validate_profile_metrics(result, arm[2], TOTAL, True)
         except (ValueError, TypeError, KeyError, OverflowError):
@@ -238,7 +261,9 @@ def read_session(work, candidate_hash, baseline_hash):
             digest = row["source_manifest_sha256"]
             fixtures.add(row["fixture"])
         except (ValueError, TypeError, KeyError, OverflowError):
-            return None, diagnostic("harness", failure_reason(session, row, arm), verified)
+            detail = diagnostic("harness", "PROFILE_ROW_INVALID", verified)
+            detail["reason"] = failure_reason(session, row, arm, detail)
+            return None, detail
         rows.append(row)
         verified += 1
     if verified != len(PLAN):

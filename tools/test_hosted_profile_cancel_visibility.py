@@ -34,7 +34,8 @@ class Visibility(unittest.TestCase):
             self.assertNotIn(s, text)
         self.assertEqual(set(result), {
             "schema", "gate", "parent_return", "parent_stage", "status", "evidence",
-            "child_stage", "child_reason", "verified_arms", "first_unverified_arm", "verified_prefix"})
+            "child_stage", "child_reason", "verified_arms", "first_unverified_arm", "verified_prefix",
+            "native_return_evidence", "callback_evidence"})
         return result
 
     def test_verified_prefix_reconstructed_from_fixed_plan(self):
@@ -74,6 +75,8 @@ class Visibility(unittest.TestCase):
             json.dumps({**good, "reason": "PRIVATE_SECRET"}),
             json.dumps({**good, "verified_arms": True}),
             json.dumps({**good, "first_unverified_arm": "PRIVATE_SECRET"}),
+            json.dumps({**good, "native_return_evidence": "PRIVATE_SECRET"}),
+            json.dumps({**good, "callback_evidence": "PRIVATE_SECRET"}),
             json.dumps(child.diagnostic("complete", "SUCCESS", 4)),
             "PRIVATE_SECRET" * 2000,
         ]
@@ -148,6 +151,40 @@ class Visibility(unittest.TestCase):
         native["copyfile2"]["unmatched_cancel_callbacks"]=1
         log.write_text(bench.RESULT_PREFIX+json.dumps(native))
         self.assertEqual(child.failure_reason(self.root,row,child.PLAN[0]),"CANCEL_CALLBACK_UNVERIFIED")
+
+    def test_failed_native_return_and_callback_categories_are_separate_and_fixed(self):
+        session=self.root/"arke-transfer-bench-12345678"
+        session.mkdir()
+        data=envelope()
+        (session/"profile-manifest.json").write_text(json.dumps(data["manifest"]))
+        row=dict(data["rows"][0],outcome="error",integrity=False,error="PRIVATE_SECRET")
+        (session/"profile-results.jsonl").write_text(json.dumps(row)+"\n")
+        log=session/(row["fixture"]+".log")
+        cases=[
+            ({"matched_cancel_callbacks":0},"CANCEL_CALLBACK_UNVERIFIED","CLAIMED_REQUEST_ABORTED","ZERO"),
+            ({"matched_cancel_callbacks":2},"CANCEL_CALLBACK_UNVERIFIED","CLAIMED_REQUEST_ABORTED","DUPLICATE"),
+            ({"unmatched_cancel_callbacks":1,"unmatched_context":1},"CANCEL_CALLBACK_UNVERIFIED","CLAIMED_REQUEST_ABORTED","UNMATCHED_CONTEXT"),
+            ({"unmatched_cancel_callbacks":1,"unmatched_attempt_serial":1},"CANCEL_CALLBACK_UNVERIFIED","CLAIMED_REQUEST_ABORTED","UNMATCHED_ATTEMPT_SERIAL"),
+            ({"claimed_request_aborted_returns":0,"request_aborted_returns":0,"successes_with_unbuffered":1,
+              "claimed_success_returns":1,"matched_cancel_callbacks":0},"CANCEL_CALLBACK_UNVERIFIED","CLAIMED_SUCCESS","ZERO"),
+            ({"claimed_request_aborted_returns":0,"request_aborted_returns":0,"other_error_returns":1,
+              "claimed_other_error_returns":1},"NATIVE_RETURN_UNVERIFIED","CLAIMED_OTHER_ERROR","EXACT_MATCH"),
+        ]
+        for update,reason,returned,callback in cases:
+            native=metrics("existing",size=child.SIZE,cancel=True)
+            native["copyfile2"].update(update)
+            log.write_text(bench.RESULT_PREFIX+json.dumps(native))
+            result,diag=child.read_session(self.root,"a"*64,"b"*64)
+            self.assertIsNone(result)
+            self.assertEqual(diag["reason"],reason)
+            self.assertEqual(diag["native_return_evidence"],returned)
+            self.assertEqual(diag["callback_evidence"],callback)
+            self.write("FAIL_HARNESS",diag)
+            safe=self.result()
+            self.assertEqual(safe["native_return_evidence"],returned)
+            self.assertEqual(safe["callback_evidence"],callback)
+            self.assertEqual(safe["verified_arms"],0)
+            self.assertEqual(safe["gate"],"STOPPED")
 
     def test_malformed_later_row_preserves_only_verified_prefix(self):
         session = self.root / "arke-transfer-bench-12345678"
