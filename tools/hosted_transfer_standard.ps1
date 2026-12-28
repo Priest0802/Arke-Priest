@@ -1,0 +1,265 @@
+# Copyright (C) 2026 Koimsurai; fork-only CI helper under AGPL-3.0-only (see NOTICE).
+# Dedicated, fresh standard GitHub-hosted Windows VM only. Never run on a user PC.
+[CmdletBinding()]
+param(
+    [string]$Python,
+    [string]$Candidate,
+    [string]$Baseline,
+    [string]$Evidence
+)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
+
+function OrdinaryPath([string]$Path, [bool]$Directory) {
+    $item = Get-Item -LiteralPath $Path -Force
+    if ($item.PSIsContainer -ne $Directory -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Unexpected or reparse path refused"
+    }
+    return $item.FullName
+}
+function ExactFile([string]$Path) {
+    OrdinaryPath $Path $false
+}
+function BenchmarkExe([string]$Path) {
+    $full = ExactFile $Path
+    if ([IO.Path]::GetFileName($full) -notmatch '^arke_platform-[a-z0-9]+\.exe$') {
+        throw "Expected exact platform test executable"
+    }
+    return $full
+}
+
+# Parent scope is the disposable, public-fork standard hosted runner only.
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:GITHUB_REPOSITORY -ne 'Priest0802/Arke-Priest' -or
+    $env:GITHUB_REF -ne 'refs/heads/athena/transfer-standard-smoke' -or
+    $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64' -or
+    $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_EVENT_NAME -ne 'push' -or
+    $env:GITHUB_RUN_ATTEMPT -ne '1' -or $env:ARKE_HOSTED_STANDARD_OPT_IN -ne 'YES') {
+    throw 'Not the reviewed dedicated GitHub-hosted Windows job'
+}
+$parentId = [Security.Principal.WindowsIdentity]::GetCurrent()
+$parentPrincipal = [Security.Principal.WindowsPrincipal]::new($parentId)
+if (-not $parentPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'Disposable runner default administrator unavailable; no policy or privilege changes'
+}
+$runnerTemp = OrdinaryPath $env:RUNNER_TEMP $true
+$evidenceDir = OrdinaryPath $Evidence $true
+$drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($runnerTemp))
+if ($drive.DriveType -ne [IO.DriveType]::Fixed -or $drive.AvailableFreeSpace -lt 8GB) {
+    throw 'Need fixed local scratch with at least 8 GiB free; no broad disk cleanup'
+}
+$pythonExe = ExactFile $Python
+$toolCache = OrdinaryPath $env:RUNNER_TOOL_CACHE $true
+if (-not $pythonExe.StartsWith($toolCache + '\', [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'Python must be the existing machine-wide hosted tool-cache executable'
+}
+$sourceExe = @(BenchmarkExe $Candidate; BenchmarkExe $Baseline)
+if ($sourceExe[0] -eq $sourceExe[1]) { throw 'Distinct reviewed binaries required' }
+$sourceHarness = ExactFile (Join-Path $PSScriptRoot 'transfer_benchmark.py')
+$childScript = ExactFile (Join-Path $PSScriptRoot 'hosted_transfer_child.py')
+$pythonVersion = & $pythonExe -I -S -B -c 'import platform; print(platform.python_version())'
+if ($LASTEXITCODE -ne 0 -or $pythonVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Python version unverified' }
+$pwshExe = ExactFile (Join-Path $PSHOME 'pwsh.exe')
+@(
+    "Python version: $pythonVersion",
+    "Python executable SHA256: $((Get-FileHash -LiteralPath $pythonExe -Algorithm SHA256).Hash)",
+    "PowerShell version: $($PSVersionTable.PSVersion)",
+    "PowerShell executable SHA256: $((Get-FileHash -LiteralPath $pwshExe -Algorithm SHA256).Hash)",
+    ".NET runtime version: $([Environment]::Version)"
+) | Set-Content -LiteralPath (Join-Path $evidenceDir 'standard-tools.txt')
+$guid = [Guid]::NewGuid().ToString('N')
+$stage = Join-Path $runnerTemp ("arke-standard-smoke-$guid")
+$account = 'ArkeBench_' + $guid.Substring(0,10)
+if (Test-Path -LiteralPath $stage) { throw 'Unique stage collision' }
+if (Get-LocalUser -Name $account -ErrorAction SilentlyContinue) { throw 'Unique local user collision' }
+
+$created = $null
+$password = $null
+$start = $null
+$worker = $null
+$completed = $false
+$payload = $null
+$copied = @()
+try {
+    # Random, one-run password only in process memory; never arguments, env, logs,
+    # artifact, repository secrets, workflow annotations, or reused credentials.
+    $random = [Security.Cryptography.RandomNumberGenerator]::GetBytes(32)
+    $password = ConvertTo-SecureString ('Aa9!' + [Convert]::ToBase64String($random)) -AsPlainText -Force
+    [Array]::Clear($random,0,$random.Length)
+    $created = New-LocalUser -Name $account -Password $password -AccountExpires (Get-Date).AddHours(2) -Description 'Disposable Arke benchmark standard account'
+    $sid = $created.SID
+    $users = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
+    $admins = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+    $system = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+    if (-not @(Get-LocalGroupMember -SID $users | Where-Object SID -eq $sid).Count) {
+        Add-LocalGroupMember -SID $users -Member $created
+    }
+    if (-not @(Get-LocalGroupMember -SID $users | Where-Object SID -eq $sid).Count -or
+        @(Get-LocalGroupMember -SID $admins | Where-Object SID -eq $sid).Count) {
+        throw 'Standard local group membership could not be established'
+    }
+
+    New-Item -ItemType Directory -Path $stage | Out-Null
+    $acl = Get-Acl -LiteralPath $stage
+    $acl.SetAccessRuleProtection($true,$false)
+    foreach ($id in @($admins,$system,$parentId.User)) {
+        $acl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+            $id,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
+    }
+    $acl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+        $sid,'ReadAndExecute','ContainerInherit,ObjectInherit','None','Allow'))
+    Set-Acl -LiteralPath $stage -AclObject $acl
+    $confirmedAcl = Get-Acl -LiteralPath $stage
+    if (-not $confirmedAcl.AreAccessRulesProtected) { throw 'Stage ACL inheritance not blocked' }
+    $allowedSids = @($admins.Value,$system.Value,$parentId.User.Value,$sid.Value)
+    foreach ($rule in $confirmedAcl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
+        if ($rule.IsInherited -or $rule.IdentityReference.Value -notin $allowedSids -or
+            $rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) {
+            throw 'Unexpected stage ACL entry'
+        }
+    }
+    foreach ($folder in @('work','out','payload')) { New-Item -ItemType Directory -Path (Join-Path $stage $folder) | Out-Null }
+    foreach ($folder in @('work','out')) {
+        $path = Join-Path $stage $folder
+        $acl = Get-Acl -LiteralPath $path
+        $acl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+            $sid,'Modify','ContainerInherit,ObjectInherit','None','Allow'))
+        Set-Acl -LiteralPath $path -AclObject $acl
+    }
+
+    $payload = OrdinaryPath (Join-Path $stage 'payload') $true
+    foreach ($folder in @('candidate','baseline')) { New-Item -ItemType Directory -Path (Join-Path $payload $folder) | Out-Null }
+    $paths = @(
+        (Join-Path $payload ('candidate\' + [IO.Path]::GetFileName($sourceExe[0]))),
+        (Join-Path $payload ('baseline\' + [IO.Path]::GetFileName($sourceExe[1]))),
+        (Join-Path $payload 'transfer_benchmark.py'),
+        (Join-Path $payload 'hosted_transfer_child.py')
+    )
+    $sources = @($sourceExe[0],$sourceExe[1],$sourceHarness,$childScript)
+    for ($i=0; $i -lt $paths.Count; $i++) {
+        Copy-Item -LiteralPath $sources[$i] -Destination $paths[$i]
+        $copied += $paths[$i]
+        if ((Get-FileHash -LiteralPath $sources[$i] -Algorithm SHA256).Hash -ne
+            (Get-FileHash -LiteralPath $paths[$i] -Algorithm SHA256).Hash) { throw 'Staged payload hash mismatch' }
+    }
+
+    # .NET normal credential launch, not Start-Process -UseNewEnvironment.
+    # Build a nonempty explicit environment block from a zeroed dictionary.
+    # Do not enumerate, copy, print or inspect the host's environment values.
+    $windows = OrdinaryPath ([Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)) $true
+    $system32 = OrdinaryPath (Join-Path $windows 'System32') $true
+    $work = OrdinaryPath (Join-Path $stage 'work') $true
+    # CreateProcessWithLogonW otherwise supplies HOMEDRIVE/HOMEPATH from
+    # its working directory. Specify that exact unique scratch path ourselves.
+    $homeDrive = [IO.Path]::GetPathRoot($work).TrimEnd('\')
+    $homePath = $work.Substring($homeDrive.Length)
+    if ($homeDrive -notmatch '^[A-Za-z]:$' -or -not $homePath.StartsWith('\') -or $homePath.StartsWith('\\')) {
+        throw 'Expected ordinary local scratch drive and path'
+    }
+    $hostName = [Environment]::MachineName
+    $tracking = $env:RUNNER_TRACKING_ID
+    if ($tracking -and $tracking -notmatch '^[A-Za-z0-9_.:-]{1,128}$') { throw 'Unexpected runner tracking identifier format' }
+    $allowed = @{
+        SYSTEMROOT = $windows; WINDIR = $windows
+        SYSTEMDRIVE = [IO.Path]::GetPathRoot($windows).TrimEnd('\')
+        COMSPEC = (ExactFile (Join-Path $system32 'cmd.exe'))
+        PATH = "$system32;$windows"; TEMP = $work; TMP = $work
+        HOMEDRIVE = $homeDrive; HOMEPATH = $homePath
+        USERNAME = $account; USERDOMAIN = $hostName
+        ARKE_BENCH_DISPOSABLE_VM = 'YES'; ARKE_CHANNEL = 'dev'
+    }
+    if ($tracking) { $allowed['RUNNER_TRACKING_ID'] = $tracking }
+    $start = [Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = $pythonExe
+    $start.WorkingDirectory = $work
+    $start.UseShellExecute = $false
+    $start.UserName = $account
+    $start.Domain = $hostName
+    $start.Password = $password
+    $start.LoadUserProfile = $true
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $start.Environment.Clear()
+    foreach ($key in $allowed.Keys) { $start.Environment.Add($key,[string]$allowed[$key]) }
+    if ($start.Environment.Count -ne $allowed.Count) { throw 'Explicit environment could not be established' }
+    foreach ($key in $allowed.Keys) {
+        if ($start.Environment[$key] -cne [string]$allowed[$key]) { throw 'Explicit environment mismatch' }
+    }
+    $candidateHash = (Get-FileHash -LiteralPath $sourceExe[0] -Algorithm SHA256).Hash.ToLowerInvariant()
+    $baselineHash = (Get-FileHash -LiteralPath $sourceExe[1] -Algorithm SHA256).Hash.ToLowerInvariant()
+    foreach ($value in @('-I','-S','-B',$paths[3],'run','--stage',$stage,'--windows',$windows,
+            '--account',$account,'--machine',$hostName,'--sid',$sid.Value,
+            '--candidate',$paths[0],'--baseline',$paths[1],'--candidate-hash',$candidateHash,
+            '--baseline-hash',$baselineHash)) { $start.ArgumentList.Add([string]$value) }
+    if ($tracking) { $start.ArgumentList.Add('--tracking'); $start.ArgumentList.Add($tracking) }
+    # CreateProcessWithLogonW documents a 1024-character command line limit.
+    # These are fixed ordinary paths/validated identifiers with no quotes and
+    # no trailing separators; allow space plus a pair of quotes per argument.
+    $argumentLength = $pythonExe.Length + 3
+    foreach ($value in $start.ArgumentList) {
+        if ($value.Contains('"') -or $value.EndsWith('\')) { throw 'Unexpected launch argument shape' }
+        $argumentLength += $value.Length + 3
+    }
+    if ($argumentLength -ge 1024) { throw 'Alternate-account command line would exceed documented limit' }
+    # Child stdout/stderr are drained to null, never exposed to the public log.
+    $worker = [Diagnostics.Process]::Start($start)
+    if ($null -eq $worker) { throw 'Alternate-account process not launched' }
+    $worker.StandardInput.Close()
+    $drainOut = $worker.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
+    $drainErr = $worker.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
+    if (-not $worker.WaitForExit(1200000)) {
+        if (-not $worker.HasExited) { & "$env:SystemRoot\System32\taskkill.exe" /PID $worker.Id /T /F | Out-Null }
+        throw 'Standard-account benchmark exceeded 20 minute outer timeout; VM teardown handles retained scratch'
+    }
+    $completed = $true
+    $null = OrdinaryPath $stage $true
+    $null = OrdinaryPath (Join-Path $stage 'out') $true
+    if (-not ($drainOut.Wait(5000) -and $drainErr.Wait(5000))) { throw 'Child output streams did not close' }
+    $statusPath = ExactFile (Join-Path $stage 'out\standard-status.txt')
+    if ((Get-Item -LiteralPath $statusPath).Length -gt 64) { throw 'Unexpected status payload' }
+    $status = [IO.File]::ReadAllText($statusPath)
+    if ($status -notin @('PASS_STANDARD_SMOKE','FAIL_ENVIRONMENT','FAIL_TOKEN','FAIL_HARNESS','FAIL_SCHEMA')) {
+        throw 'Unexpected status value'
+    }
+    $status | Set-Content -LiteralPath (Join-Path $evidenceDir 'standard-status.txt')
+    if ($worker.ExitCode -ne 0 -or $status -ne 'PASS_STANDARD_SMOKE') { throw "Standard-account smoke stopped: $status" }
+    $report = ExactFile (Join-Path $stage 'out\private-report.json')
+    if ((Get-Item -LiteralPath $report).Length -gt 1MB) { throw 'Oversize private report' }
+    # Never publish arbitrary child output. Independently run only the pure schema
+    # validator from the trusted source checkout and emit its allowlisted report.
+    $safe = & $pythonExe -I -S -B $childScript validate-only --input $report --harness $sourceHarness --candidate-hash $candidateHash --baseline-hash $baselineHash
+    if ($LASTEXITCODE -ne 0 -or @($safe).Count -ne 1) { throw 'Independent report validation failed' }
+    $safe | Set-Content -LiteralPath (Join-Path $evidenceDir 'standard-smoke.json')
+    # Ensure exact executable/source hashes survived the child and stage is still plain.
+    for ($i=0; $i -lt $paths.Count; $i++) {
+        if ((Get-FileHash -LiteralPath (ExactFile $paths[$i]) -Algorithm SHA256).Hash -ne
+            (Get-FileHash -LiteralPath $sources[$i] -Algorithm SHA256).Hash) { throw 'Staged payload changed' }
+    }
+    Get-Content -LiteralPath (Join-Path $evidenceDir 'standard-status.txt')
+    Get-Content -LiteralPath (Join-Path $evidenceDir 'standard-smoke.json')
+} finally {
+    # Remove only exact synthetic account and our copied, plain payload files when
+    # child has terminated. Harness itself cleans only successfully verified trials.
+    # Retained failures, user profile, and small logs disappear with the fresh VM;
+    # never recursively delete a user-writable tree or touch machine-wide paths.
+    try {
+        if ($completed -or $null -eq $worker) {
+            foreach ($file in $copied) {
+                if (Test-Path -LiteralPath $file -PathType Leaf) {
+                    $null = OrdinaryPath ([IO.Path]::GetDirectoryName($file)) $true
+                    Remove-Item -LiteralPath (ExactFile $file)
+                }
+            }
+        }
+    } finally {
+        try {
+            if ($null -ne $created) { Remove-LocalUser -SID $created.SID }
+        } finally {
+            if ($null -ne $start) { $start.Password = $null }
+            if ($null -ne $password) { $password.Dispose() }
+            $start = $null
+        }
+    }
+}
