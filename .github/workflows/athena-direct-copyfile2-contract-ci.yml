@@ -1,0 +1,127 @@
+# Review-only native API contract experiment, no performance or product test.
+name: Athena direct CopyFile2 callback contract
+
+on:
+  push:
+    branches:
+      - athena/direct-copyfile2-contract-ci
+
+permissions:
+  contents: read
+
+concurrency:
+  group: athena-direct-copyfile2-contract-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ARKE_BENCH_DISPOSABLE_VM: "NO"
+  ARKE_BENCH_BUFFER_PROFILE: "NO"
+  ARKE_PROFILE_CANCEL_OPT_IN: "NO"
+  ARKE_HOSTED_STANDARD_OPT_IN: "NO"
+  ARKE_DIRECT_COPYFILE2_OPT_IN: "NO"
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  direct-contract:
+    if: github.repository == 'Priest0802/Arke-Priest' && github.ref == 'refs/heads/athena/direct-copyfile2-contract-ci' && github.event.repository.private == false && github.event_name == 'push' && github.run_attempt == 1 && github.event.created == true && github.event.deleted == false && github.event.before == '0000000000000000000000000000000000000000'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Refuse anything except standard GitHub-hosted Windows x64
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {
+            throw 'Not the standard hosted Windows x64 runner; no setup'
+          }
+      - name: Check out exact reviewed source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Verify reviewed source digest and exact script hashes
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $parent = '4ef9369274a32f2fceeb7f08f8be82a9ee4d6f74'
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Checkout mismatch' }
+          $parents = @(git cat-file -p HEAD | Where-Object { $_ -match '^parent ' })
+          if ($parents.Count -ne 1 -or $parents[0] -cne "parent $parent") { throw 'Unexpected source parent' }
+          git fetch --depth=1 --no-tags origin $parent
+          if ($LASTEXITCODE -ne 0) { throw 'Exact parent unavailable' }
+          $profile = @('docs/direct-copyfile2-contract.md','tools/direct_copyfile2_contract.py','tools/test_direct_copyfile2_contract.py')
+          $expected = @(($profile + @(
+            '.github/workflows/athena-direct-copyfile2-contract-ci.yml',
+            'docs/hosted-direct-copyfile2-contract.md',
+            'tools/direct_copyfile2_host_boundary.py',
+            'tools/direct_copyfile2_job.cs',
+            'tools/direct_copyfile2_supervisor_policy.ps1',
+            'tools/hosted_direct_copyfile2_contract.ps1',
+            'tools/test_direct_copyfile2_host_boundary.py',
+            'tools/test_direct_copyfile2_job.ps1',
+            'tools/test_direct_copyfile2_supervisor_policy.ps1'
+          )) | Sort-Object)
+          $actual = @(git diff --name-only $parent HEAD | Sort-Object)
+          if ($LASTEXITCODE -ne 0 -or (Compare-Object $expected $actual -CaseSensitive)) { throw 'Unexpected changed-file scope' }
+          git diff --check $parent HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Source whitespace check failed' }
+          $patch = Join-Path $env:RUNNER_TEMP ("arke-direct-review-" + $env:GITHUB_RUN_ID + ".patch")
+          if (Test-Path -LiteralPath $patch) { throw 'Scratch collision' }
+          git diff --no-ext-diff --binary --full-index "--output=$patch" $parent HEAD -- @profile
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $patch -Algorithm SHA256).Hash.ToLowerInvariant() -cne '73dd951dacbccfb4dfacfc5b4e23f1614f6ac7d5c1f1a73d5e927e49265fa1ad') { throw 'Reviewed direct contract source mismatch' }
+          $hashes = @{
+            'direct_copyfile2_contract.py' = '43263ddeb8bcd50179bab6b823c5d9941a06ff611e14842b2a6b803532e00ee2'
+            'test_direct_copyfile2_contract.py' = 'f14d2aefc5e3679f0e91fd227c8e981daaf6e29e4cd71da3526f13519ca7b8a9'
+            'direct_copyfile2_host_boundary.py' = '19d77c30e279b6a3094734d1cbcc9994215de4a816e9ad6121ba42ca2b57d9d2'
+            'test_direct_copyfile2_host_boundary.py' = '886e08c7cead004b9874729bcd30c589c97f001c1a4c8eb5c935a39bc14d3916'
+            'direct_copyfile2_job.cs' = 'ebaee6ecc192fbb4f0926a171a5239aea841d2d4e3265a3ca3695e084f20d322'
+            'direct_copyfile2_supervisor_policy.ps1' = 'a8a2955bed402a4063484ad57fdbccfe54383e787396483501e7fedd14e68451'
+            'test_direct_copyfile2_supervisor_policy.ps1' = 'a50df88edf525ebfb8a60db2b1e649181e449a684e558bad32314af2b825d9e2'
+            'test_direct_copyfile2_job.ps1' = '12a54922ec6d0fec92bfc8931b5465934fd42ba25bd56dc3c4bd316bb87c675e'
+            'hosted_direct_copyfile2_contract.ps1' = '97c5b3ae8283bafcfd90614118dcb501029ea76105f326d8371447a3539a9080'
+            'hosted_transfer_child.py' = '12c862f6a4aba0a8d58c7b5374102080d9ce6f5963e45fc6fb1f403ec29df2d9'
+            'transfer_benchmark.py' = '04c372c891c5080f04cf2121bf78621b72835a1b898c044fd0ca6c8983cbca8c'
+            'hosted_python_selector.ps1' = 'acf92ef1c09dc5e9a803da27af1b27d91997f6f823f852ed13b6ca81ab86eea1'
+            'test_hosted_python_selector.ps1' = 'e395146301b378fd1ca11f49bf08f3081a124bc013aa6ccd7177f4a8f26a97ea'
+          }
+          foreach ($name in $hashes.Keys) {
+            $item = Get-Item -LiteralPath (Join-Path 'tools' $name) -Force
+            if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $hashes[$name]) { throw 'Reviewed script hash mismatch' }
+          }
+          Write-Host 'Exact reviewed source and pinned scripts verified.'
+      - name: Pinned Python and portable-only preflight (no native API)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          . tools/hosted_python_selector.ps1
+          $selector = @(& tools/test_hosted_python_selector.ps1)
+          if ($selector.Count -ne 1 -or $selector[0] -cne '8 pure Python selector cases passed') { throw 'Selector rejected' }
+          $python = Get-PinnedHostedPython -ToolCache $env:RUNNER_TOOL_CACHE
+          if ($python -isnot [string]) { throw 'Pinned Python not scalar' }
+          $hash = (Get-FileHash -LiteralPath $python -Algorithm SHA256).Hash.ToLowerInvariant()
+          $policy = @(& tools/test_direct_copyfile2_supervisor_policy.ps1)
+          if ($policy.Count -ne 1 -or $policy[0] -cne '17 pure supervisor policy cases passed') { throw 'Policy rejected' }
+          $managed = @(& tools/test_direct_copyfile2_job.ps1)
+          if ($managed.Count -ne 1 -or $managed[0] -cne '3 managed job ABI and output-bound cases passed') { throw 'Managed helper rejected' }
+          $log = Join-Path $env:RUNNER_TEMP ("arke-direct-portable-" + $env:GITHUB_RUN_ID + ".log")
+          if (Test-Path -LiteralPath $log) { throw 'Scratch collision' }
+          & $python -I -S -B -m unittest discover -s tools -p 'test*.py' *> $log
+          $code = $LASTEXITCODE
+          $text = Get-Content -LiteralPath $log -Raw
+          if ($code -ne 0 -or $text -notmatch '(?m)^Ran 93 tests in [0-9.]+s\r?$' -or $text -notmatch '(?m)^OK\r?$') { throw 'Portable checks failed' }
+          "BENCH_PYTHON_EXE=$python" | Add-Content -LiteralPath $env:GITHUB_ENV
+          "BENCH_PYTHON_SHA256=$hash" | Add-Content -LiteralPath $env:GITHUB_ENV
+          Write-Host 'Pinned Python 3.12.10 x64; verified executable digest. Python 93/93, selector 8/8, policy 17/17, managed 3/3.'
+      - name: Exactly two synthetic 64 MiB direct CopyFile2 arms
+        timeout-minutes: 5
+        env:
+          ARKE_DIRECT_COPYFILE2_OPT_IN: "YES"
+        run: |
+          # Supervisor emits only its independently validated fixed report or a
+          # fixed stage rejection. Nonzero (including inconclusive) is not green.
+          & tools/hosted_direct_copyfile2_contract.ps1 -Python $env:BENCH_PYTHON_EXE
+          exit $LASTEXITCODE
