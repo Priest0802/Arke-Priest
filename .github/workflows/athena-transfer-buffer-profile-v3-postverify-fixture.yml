@@ -1,0 +1,171 @@
+# Review-only tiny parent-postverify fixture. No Rust/native file transfer.
+name: Athena Windows V3 parent postverify fixture
+
+on:
+  push:
+    branches:
+      - athena/transfer-buffer-profile-v3-postverify-fixture
+
+permissions:
+  contents: read
+
+concurrency:
+  group: athena-transfer-buffer-profile-v3-postverify-fixture-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ARKE_BENCH_DISPOSABLE_VM: "NO"
+  ARKE_BENCH_BUFFER_PROFILE: "NO"
+  ARKE_PROFILE_CANCEL_OPT_IN: "NO"
+  ARKE_HOSTED_STANDARD_OPT_IN: "NO"
+  ARKE_PROFILE_POSTVERIFY_FIXTURE_OPT_IN: "NO"
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  fixture:
+    if: github.repository == 'Priest0802/Arke-Priest' && github.ref == 'refs/heads/athena/transfer-buffer-profile-v3-postverify-fixture' && github.event.repository.private == false && github.event_name == 'push' && github.run_attempt == 1 && github.event.created == true && github.event.deleted == false && github.event.before == '0000000000000000000000000000000000000000'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Refuse anything except standard GitHub-hosted Windows x64
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {
+            throw 'Not the standard hosted Windows x64 runner; no setup'
+          }
+      - name: Check out reviewed fixture-only source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Verify exact source scope and hashes
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $parent = '83bcc9bd825ff5e547470b9a16a91557b22fe998'
+          $profileParent = '4ef9369274a32f2fceeb7f08f8be82a9ee4d6f74'
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Checkout mismatch' }
+          $parents = @(git cat-file -p HEAD | Where-Object { $_ -match '^parent ' })
+          if ($parents.Count -ne 1 -or $parents[0] -cne "parent $parent") { throw 'Unexpected source parent' }
+          git fetch --depth=1 --no-tags origin $parent $profileParent
+          if ($LASTEXITCODE -ne 0) { throw 'Exact parent unavailable' }
+          $expected = @(@(
+            '.github/workflows/athena-transfer-buffer-profile-v3-postverify-fixture.yml',
+            'docs/hosted-profile-v3-postverify-fixture.md',
+            'tools/hosted_profile_cancel_v3_supervisor.ps1',
+            'tools/hosted_profile_cancel_v3_postverify.ps1',
+            'tools/hosted_profile_v3_postverify_fixture.ps1',
+            'tools/hosted_profile_v3_postverify_fixture_child.py',
+            'tools/hosted_profile_v3_postverify_fixture_report.py',
+            'tools/test_hosted_profile_cancel_v3_postverify.ps1',
+            'tools/test_hosted_profile_v3_postverify_fixture_child.py',
+            'tools/test_hosted_profile_v3_postverify_fixture_report.py'
+          ) | Sort-Object)
+          $actual = @(git diff --name-only $parent HEAD | Sort-Object)
+          if ($LASTEXITCODE -ne 0 -or (Compare-Object $expected $actual -CaseSensitive)) { throw 'Unexpected changed-file scope' }
+          git diff --check $parent HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Source whitespace check failed' }
+          $profile = @(
+            'crates/platform/src/windows/fast_copy.rs',
+            'crates/platform/src/windows/fast_copy/buffer_profile.rs',
+            'docs/hosted-profile-cancel-same-attempt-v3.md',
+            'docs/transfer-buffer-profile.md',
+            'tools/hosted_profile_cancel_child.py',
+            'tools/hosted_profile_cancel_visibility.py',
+            'tools/test_hosted_profile_cancel_child.py',
+            'tools/test_hosted_profile_cancel_visibility.py',
+            'tools/test_transfer_buffer_profile.py',
+            'tools/transfer_benchmark.py',
+            'tools/transfer_buffer_profile.py'
+          )
+          $patch = Join-Path $env:RUNNER_TEMP ("arke-postverify-review-" + $env:GITHUB_RUN_ID + ".patch")
+          if (Test-Path -LiteralPath $patch) { throw 'Scratch collision' }
+          git diff --no-ext-diff --binary --full-index "--output=$patch" $profileParent HEAD -- @profile
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $patch -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'e74285458130ccd867a2085e9c3abd1201a5730943e6a62b1db848bf98d66855') { throw 'Reviewed V3 source mismatch' }
+          $hashes = @{
+            'hosted_profile_cancel_v3_supervisor.ps1' = '0d89768e35524872e7edd0214090a04e356e3043d3d2e729e6b87e3937cda289'
+            'hosted_profile_cancel_v3_postverify.ps1' = '4bf8703918b601352436a74d8f7441e8ca11141997346c66193054572477de24'
+            'hosted_profile_v3_postverify_fixture.ps1' = '5e186f72e464eac9a8e9a31595c4156a06179875815eab398b36e79880ede09a'
+            'hosted_profile_v3_postverify_fixture_child.py' = 'd4c92f84fe27247f2f19b74334cf6d2158512464d7f85355c1a4170c70f18931'
+            'hosted_profile_v3_postverify_fixture_report.py' = '86fad141c9c68cae8dc16d0faccf32430ddb2f0d58edfd47cac00cebe8994076'
+            'test_hosted_profile_cancel_v3_postverify.ps1' = 'd83c27f50cfe696ba24e569c362ed72de60e4ac3d7d08ca4fc6f8bd4c8f989fd'
+            'test_hosted_profile_v3_postverify_fixture_child.py' = 'c44afec1255ff3575dea145e178686ed45e0328691fad3263750df26ff8e99a3'
+            'test_hosted_profile_v3_postverify_fixture_report.py' = 'b01fc64225ea2f4fa4b00dd30b2f659728776d18a666f9dbc16b838a37ba3614'
+            'direct_copyfile2_job.cs' = 'ebaee6ecc192fbb4f0926a171a5239aea841d2d4e3265a3ca3695e084f20d322'
+            'test_direct_copyfile2_job.ps1' = '12a54922ec6d0fec92bfc8931b5465934fd42ba25bd56dc3c4bd316bb87c675e'
+            'hosted_transfer_child.py' = '12c862f6a4aba0a8d58c7b5374102080d9ce6f5963e45fc6fb1f403ec29df2d9'
+            'transfer_benchmark.py' = '3e06d4c46ddf2ad7be45a492ec10fd5992d3023ab5b69b8e7019c26b06be4f2c'
+            'hosted_profile_cancel_child.py' = '60afb27ce63aa0a74d9dd7efec33a77889b528562f65fe7ea4efe9f85b688591'
+            'transfer_buffer_profile.py' = '0d4fef41d350ca34fcfe6b2f8dc7745505d2fd7645da7b6461b2063d8298c209'
+            'hosted_python_selector.ps1' = 'acf92ef1c09dc5e9a803da27af1b27d91997f6f823f852ed13b6ca81ab86eea1'
+            'test_hosted_python_selector.ps1' = 'e395146301b378fd1ca11f49bf08f3081a124bc013aa6ccd7177f4a8f26a97ea'
+          }
+          foreach ($name in $hashes.Keys) {
+            $item = Get-Item -LiteralPath (Join-Path 'tools' $name) -Force
+            if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $hashes[$name]) { throw 'Reviewed script hash mismatch' }
+          }
+          Write-Host 'Exact fixture source, unchanged V3 harness and script hashes verified.'
+      - name: Pinned Python and portable-only helper tests
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          . tools/hosted_python_selector.ps1
+          $selector = @(& tools/test_hosted_python_selector.ps1)
+          if ($selector.Count -ne 1 -or $selector[0] -cne '8 pure Python selector cases passed') { throw 'Selector rejected' }
+          $python = Get-PinnedHostedPython -ToolCache $env:RUNNER_TOOL_CACHE
+          if ($python -isnot [string]) { throw 'Pinned Python not scalar' }
+          $hash = (Get-FileHash -LiteralPath $python -Algorithm SHA256).Hash.ToLowerInvariant()
+          $managed = @(& tools/test_direct_copyfile2_job.ps1)
+          if ($managed.Count -ne 1 -or $managed[0] -cne '3 managed job ABI and output-bound cases passed') { throw 'Managed helper rejected' }
+          $postverify = @(& tools/test_hosted_profile_cancel_v3_postverify.ps1)
+          if ($postverify.Count -ne 1 -or $postverify[0] -cne '15 pure/tiny postverify helper cases passed') { throw 'Postverify helper tests rejected' }
+          $log = Join-Path $env:RUNNER_TEMP ("arke-postverify-portable-" + $env:GITHUB_RUN_ID + ".log")
+          if (Test-Path -LiteralPath $log) { throw 'Scratch collision' }
+          & $python -I -S -B -m unittest discover -s tools -p 'test*.py' *> $log
+          $code = $LASTEXITCODE
+          $text = Get-Content -LiteralPath $log -Raw
+          if ($code -ne 0 -or $text -notmatch '(?m)^Ran 77 tests in [0-9.]+s\r?$' -or $text -notmatch '(?m)^OK\r?$') { throw 'Portable checks failed' }
+          "BENCH_PYTHON_EXE=$python" | Add-Content -LiteralPath $env:GITHUB_ENV
+          "BENCH_PYTHON_SHA256=$hash" | Add-Content -LiteralPath $env:GITHUB_ENV
+          Write-Host 'Python 77/77, selector 8/8, managed 3/3, pure/tiny postverify 15/15. No native engine invocation.'
+      - name: Tiny sealed standard-account postverify positive and negative fixture
+        timeout-minutes: 5
+        env:
+          ARKE_PROFILE_POSTVERIFY_FIXTURE_OPT_IN: "YES"
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$false
+          $scratch=Join-Path $env:RUNNER_TEMP ("arke-v3-postverify-fixture-"+$env:GITHUB_RUN_ID+"-"+$env:GITHUB_RUN_ATTEMPT)
+          if (Test-Path -LiteralPath $scratch) { throw 'Fixture scratch must be new' }
+          New-Item -ItemType Directory -Path $scratch | Out-Null
+          $env:PROFILE_POSTVERIFY_SCRATCH=$scratch
+          $evidence=Join-Path $scratch 'evidence'
+          New-Item -ItemType Directory -Path $evidence | Out-Null
+          $private=Join-Path $scratch 'fixture-parent-private.log'
+          $ok=$true
+          try {
+            & tools/hosted_profile_v3_postverify_fixture.ps1 -Python $env:BENCH_PYTHON_EXE -Evidence $evidence *> $private
+          } catch { $ok=$false }
+          $parentReturn=if($ok){'succeeded'}else{'failed'}
+          $record=@(& $env:BENCH_PYTHON_EXE -I -S -B tools/hosted_profile_v3_postverify_fixture_report.py --evidence $evidence --parent-return $parentReturn 2>$null)
+          $exit=$LASTEXITCODE
+          $prefix='ARKE_V3_POSTVERIFY_FIXTURE_V1 '
+          if($record.Count -ne 1 -or $record[0] -isnot [string] -or
+              !$record[0].StartsWith($prefix,[StringComparison]::Ordinal) -or $record[0].Length -gt 2048 -or $exit -notin @(0,2)){
+              $fixed=@{schema=1;classification='POSTVERIFY_FIXTURE_ONLY';gate='STOPPED';stage='UNKNOWN';positive_verified=$false;negative_verified=$false;proof=$null;parent_return=$parentReturn;evidence='VALIDATOR_UNAVAILABLE'}
+              Write-Host ($prefix+($fixed|ConvertTo-Json -Compress))
+              throw 'Tiny fixture result unavailable; no retry'
+          }
+          Write-Host $record[0]
+          $record[0] | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          if(!$ok -or $exit -ne 0){throw 'Tiny postverify fixture stopped; no retry'}
+          $safe=$record[0].Substring($prefix.Length)|ConvertFrom-Json
+          if($safe.schema -ne 1 -or $safe.classification -cne 'POSTVERIFY_FIXTURE_ONLY' -or $safe.gate -cne 'PASSED' -or
+              $safe.stage -cne 'COMPLETE' -or $safe.positive_verified -ne $true -or $safe.negative_verified -ne $true -or
+              $safe.parent_return -cne 'succeeded' -or $safe.evidence -cne 'VALIDATED'){throw 'Exact tiny fixture completion rejected'}
+          'Tiny postverification fixture only; no native engine, Rust build, benchmark, or actual cancellation claim.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY

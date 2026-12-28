@@ -11,23 +11,6 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 
-function OrdinaryPath([string]$Path, [bool]$Directory) {
-    $item = Get-Item -LiteralPath $Path -Force
-    if ($item.PSIsContainer -ne $Directory -or $item.FullName -notmatch '^[A-Za-z]:\\' -or
-        ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unexpected or reparse path refused' }
-    $full = $item.FullName
-    $parent = [IO.Path]::GetDirectoryName($full)
-    while ($parent) {
-        $item = Get-Item -LiteralPath $parent -Force
-        if (!$item.PSIsContainer -or $item.FullName -notmatch '^[A-Za-z]:\\' -or
-            ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unexpected or reparse ancestor refused' }
-        $parent = [IO.Path]::GetDirectoryName($item.FullName)
-    }
-    return $full
-}
-function ExactFile([string]$Path) {
-    OrdinaryPath $Path $false
-}
 function BenchmarkExe([string]$Path) {
     $full = ExactFile $Path
     if ([IO.Path]::GetFileName($full) -notmatch '^arke_platform-[a-z0-9]+\.exe$') {
@@ -36,32 +19,6 @@ function BenchmarkExe([string]$Path) {
     return $full
 }
 
-function Assert-Acl([string]$Path, [bool]$Protected, [Security.AccessControl.FileSystemRights]$StandardRights) {
-    $acl = Get-Acl -LiteralPath $Path
-    if ($acl.AreAccessRulesProtected -ne $Protected -or $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin @($admins.Value,$system.Value,$parentId.User.Value)) {
-        throw 'ACL_REJECTED'
-    }
-    $rules = @($acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]))
-    if ($rules.Count -ne 4) { throw 'ACL_REJECTED' }
-    foreach ($id in @($admins,$system,$parentId.User,$sid)) {
-        $rights = if ($id -eq $sid) { $StandardRights } else { [Security.AccessControl.FileSystemRights]::FullControl }
-        $mask = [Security.AccessControl.FileSystemAccessRule]::new($id,$rights,'Allow').FileSystemRights
-        $r = @($rules | Where-Object { $_.IdentityReference.Value -ceq $id.Value })
-        if ($r.Count -ne 1 -or $r[0].AccessControlType -ne 'Allow' -or
-            $r[0].FileSystemRights -ne $mask -or $r[0].IsInherited -eq $Protected) { throw 'ACL_REJECTED' }
-    }
-}
-function Set-ExactDirectoryAcl([string]$Path,[Security.AccessControl.FileSystemRights]$StandardRights) {
-    $acl = [Security.AccessControl.DirectorySecurity]::new()
-    $acl.SetOwner($parentId.User)
-    $acl.SetAccessRuleProtection($true,$false)
-    foreach ($id in @($admins,$system,$parentId.User,$sid)) {
-        $rights = if ($id -eq $sid) { $StandardRights } else { [Security.AccessControl.FileSystemRights]::FullControl }
-        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($id,$rights,'ContainerInherit,ObjectInherit','None','Allow'))
-    }
-    Set-Acl -LiteralPath $Path -AclObject $acl
-    Assert-Acl $Path $true $StandardRights
-}
 
 # Parent scope is the disposable, public-fork standard hosted runner only.
 $expectedRef = 'refs/heads/athena/transfer-buffer-profile-same-attempt-v3-cancel'
@@ -76,6 +33,11 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:GITHUB_REPOSITORY -ne 'Priest0802/Ar
 }
 $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
 if ($event.repository.private -ne $false -or $event.created -ne $true -or $event.deleted -ne $false -or $event.before -cne '0000000000000000000000000000000000000000') { throw 'Not initial creation push' }
+$postverifyHelper = Join-Path $PSScriptRoot 'hosted_profile_cancel_v3_postverify.ps1'
+if ((Get-FileHash -LiteralPath $postverifyHelper -Algorithm SHA256).Hash -ine '4bf8703918b601352436a74d8f7441e8ca11141997346c66193054572477de24') {
+    throw 'Exact postverify helper hash mismatch'
+}
+. $postverifyHelper
 $parentId = [Security.Principal.WindowsIdentity]::GetCurrent()
 $parentPrincipal = [Security.Principal.WindowsPrincipal]::new($parentId)
 if (-not $parentPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -88,21 +50,7 @@ if ((OrdinaryPath $env:PROFILE_SCRATCH $true) -ine $expectedScratch -or
     $evidenceDir -ine (Join-Path $expectedScratch 'cancel-evidence')) { throw 'Unexpected parent evidence root' }
 $admins = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
 $system = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
-function Assert-ParentEvidenceAcl([string]$Path,[bool]$Protected) {
-    $eacl = Get-Acl -LiteralPath $Path
-    if ($eacl.AreAccessRulesProtected -ne $Protected -or
-        $eacl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin @($admins.Value,$system.Value,$parentId.User.Value)) {
-        throw 'Parent evidence ACL rejected'
-    }
-    $rules = @($eacl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]))
-    if ($rules.Count -ne 3) { throw 'Parent evidence ACL rejected' }
-    foreach ($id in @($admins,$system,$parentId.User)) {
-        $r = @($rules | Where-Object { $_.IdentityReference.Value -ceq $id.Value })
-        if ($r.Count -ne 1 -or $r[0].AccessControlType -ne 'Allow' -or
-            $r[0].FileSystemRights -ne [Security.AccessControl.FileSystemRights]::FullControl -or
-            $r[0].IsInherited -eq $Protected) { throw 'Parent evidence ACL rejected' }
-    }
-}
+
 # Parent-only exact evidence directory, never grant the synthetic user
 # access to the already-vetted report or public stage marker.
 $eacl = [Security.AccessControl.DirectorySecurity]::new()
@@ -367,62 +315,14 @@ try {
     $resultName = 'standard-profile-cancel.json'
     $safe | Set-Content -LiteralPath (Join-Path $evidenceDir $resultName)
     Set-ProfileParentStage 'PARENT_POSTVERIFY'
-    Assert-ParentEvidenceAcl $evidenceDir $true
-    foreach ($entry in @(Get-ChildItem -LiteralPath $evidenceDir -Force)) {
-        Assert-ParentEvidenceAcl (ExactFile $entry.FullName) $false
-    }
-    Assert-Acl (OrdinaryPath $stage $true) $true 'ReadAndExecute'
-    Assert-Acl (OrdinaryPath (Join-Path $stage 'work') $true) $true 'Modify'
-    Assert-Acl (OrdinaryPath (Join-Path $stage 'out') $true) $true 'Modify'
-    Assert-Acl (OrdinaryPath $payload $true) $true 'ReadAndExecute'
-    foreach ($folder in @('candidate','baseline')) {
-        Assert-Acl (OrdinaryPath (Join-Path $payload $folder) $true) $false 'ReadAndExecute'
-    }
-    $expectedPayload = @(@('candidate','baseline','transfer_benchmark.py','hosted_profile_cancel_child.py',
-           'hosted_transfer_child.py','transfer_buffer_profile.py','hosted_profile_cancel_v3_gate.py') | Sort-Object)
-    $actualPayload = @(Get-ChildItem -LiteralPath $payload -Force | ForEach-Object Name | Sort-Object)
-    if (Compare-Object $expectedPayload $actualPayload -CaseSensitive) { throw 'Unexpected payload inventory' }
-    for ($i=0; $i -lt $paths.Count; $i++) {
-        Assert-Acl (ExactFile $paths[$i]) $false 'ReadAndExecute'
-        if ((Get-FileHash -LiteralPath $paths[$i] -Algorithm SHA256).Hash -ine $sourceHashes[$i] -or
-            (Get-FileHash -LiteralPath (ExactFile $sources[$i]) -Algorithm SHA256).Hash -ine $sourceHashes[$i]) {
-            throw 'Staged payload changed'
-        }
-    }
-    foreach ($i in @(0,1)) {
-        $folder = [IO.Path]::GetDirectoryName($paths[$i])
-        $entries = @(Get-ChildItem -LiteralPath $folder -Force | ForEach-Object Name)
-        if ($entries.Count -ne 1 -or $entries[0] -cne [IO.Path]::GetFileName($paths[$i])) { throw 'Unexpected executable inventory' }
-    }
-    if ((Get-FileHash -LiteralPath $pythonExe -Algorithm SHA256).Hash -ine $env:BENCH_PYTHON_SHA256) { throw 'Pinned Python changed' }
-    # Successful four-arm driver cleans each exact owned trial; only a
-    # single session of fixed synthetic manifest/result/log files may remain.
-    $sessions = @(Get-ChildItem -LiteralPath (Join-Path $stage 'work') -Force)
-    if ($sessions.Count -ne 1 -or $sessions[0].Name -cnotmatch '^arke-transfer-bench-[a-z0-9_]{8,32}$') { throw 'Unexpected final work inventory' }
-    $session = OrdinaryPath $sessions[0].FullName $true
-    $entries = @(Get-ChildItem -LiteralPath $session -Force)
-    if ($entries.Count -ne 7) { throw 'Unexpected final session inventory' }
-    $fixed = @('profile-manifest.json','profile-results.jsonl','profile-summary.json')
-    foreach ($name in $fixed) {
-        if (@($entries | Where-Object Name -ceq $name).Count -ne 1) { throw 'Final session metadata missing' }
-    }
-    $logs = @($entries | Where-Object { $_.Name -cmatch '^trial-[0-9a-f]{32}\.log$' })
-    if ($logs.Count -ne 4) { throw 'Final session log roster rejected' }
-    foreach ($entry in $entries) {
-        $null = ExactFile $entry.FullName
-        $limit = if ($entry.Name -cin $fixed) { 1MB } else { 8MB }
-        if ($entry.Length -gt $limit) { throw 'Session file exceeds bound' }
-    }
-    $actualOut = @(Get-ChildItem -LiteralPath (Join-Path $stage 'out') -Force | ForEach-Object Name | Sort-Object)
-    if (Compare-Object @('diagnostics.json','private-report.json','standard-status.txt') $actualOut -CaseSensitive) {
-        throw 'Unexpected child report inventory'
-    }
+    Invoke-V3Postverify -EvidenceDir $evidenceDir -Stage $stage -Payload $payload -Paths $paths -Sources $sources -SourceHashes $sourceHashes -PythonExe $pythonExe -PythonSha $env:BENCH_PYTHON_SHA256
     $profileValidated = $true
 } finally {
     # Never recursively delete staged scratch, fixtures or user profiles.
     # Unsafe state remains on the disposable runner for teardown. Close the
     # private job (kill-on-close) even if timeout or parent exception.
     try {
+        if ($profileValidated) { Set-V3PostverifyStage $evidenceDir 'JOB_DISPOSE' }
         if ($null -ne $job) { $job.Dispose() }
         if ($null -ne $worker) {
             if (!$assigned -and !$worker.HasExited) { $worker.Kill() } # gated, exact handle only
@@ -430,6 +330,7 @@ try {
         }
         if ($profileValidated) {
             Set-ProfileParentStage 'PARENT_CLEANUP'
+            Set-V3PostverifyStage $evidenceDir 'ACCOUNT_CLEANUP'
             $actualUser = Get-LocalUser -SID $created.SID
             if ($actualUser.SID -ne $created.SID -or $actualUser.Name -cne $account) { throw 'Synthetic account cleanup rejected' }
             Remove-LocalUser -SID $created.SID
@@ -440,4 +341,5 @@ try {
         $start = $null
     }
 }
+Set-V3PostverifyStage $evidenceDir 'COMPLETE'
 Set-ProfileParentStage 'PARENT_COMPLETE'
