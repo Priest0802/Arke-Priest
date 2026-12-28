@@ -41,6 +41,7 @@ impl Remotes {
 
     /// Asks the device what it allows in the storage `url` is in, now, and keeps the answer.
     pub fn ask_phone_access(&self, url: &RemoteUrl) -> RemoteResult<Access> {
+        self.require_remote()?;
         let access = self.portable.access(&url.host, &url.path);
         if matches!(access, Err(RemoteError::DeviceGone)) {
             self.phones.forget(&url.host);
@@ -55,13 +56,13 @@ impl Remotes {
     /// Whether the device of `url` has left a request unanswered for a while: Windows is reading
     /// everything on it again ([`crate::mtp::Portable::stalled`]). Memory only: for the UI thread.
     pub fn phone_stalled(&self, url: &RemoteUrl) -> bool {
-        url.scheme.is_mtp() && self.portable.stalled(&url.host)
+        !self.local_only && url.scheme.is_mtp() && self.portable.stalled(&url.host)
     }
 
     /// The user left a folder of the device of `url` while it was stalled: what only looked at it
     /// is withdrawn from Windows' driver where it can be. Returns at once.
     pub fn give_up_on_phone(&self, url: &RemoteUrl) {
-        if url.scheme.is_mtp() {
+        if !self.local_only && url.scheme.is_mtp() {
             self.portable.give_up(&url.host);
         }
     }
@@ -101,6 +102,7 @@ impl Remotes {
     /// Whether items move between the folders of `url`'s device on the device itself; else a
     /// move goes by way of the PC. Always for servers.
     pub fn moves_on_device(&self, url: &RemoteUrl) -> RemoteResult<bool> {
+        self.require_remote()?;
         if !url.scheme.is_mtp() {
             return Ok(true);
         }
@@ -110,6 +112,7 @@ impl Remotes {
     /// Free bytes where `url` is, as the device says now; `None` for servers and devices that
     /// don't say.
     pub fn free_space(&self, url: &RemoteUrl) -> RemoteResult<Option<u64>> {
+        self.require_remote()?;
         if !url.scheme.is_mtp() {
             return Ok(None);
         }
@@ -121,6 +124,7 @@ impl Remotes {
     /// file first. Refresh the device's capabilities rather than trusting a stale listing.
     /// Servers retain their normal replacement behavior.
     pub fn ensure_safe_replacement(&self, url: &RemoteUrl) -> RemoteResult<()> {
+        self.require_remote()?;
         if url.scheme.is_mtp() {
             let access = self.ask_phone_access(url)?;
             if !access.rename || !access.delete {

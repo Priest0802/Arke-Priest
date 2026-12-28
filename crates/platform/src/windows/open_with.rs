@@ -83,11 +83,13 @@ pub fn open_with_app(
                     let file = wide(path.as_os_str());
                     // As the shell does for what it opens itself; it honors the user's setting.
                     // SAFETY: a NUL-terminated wide path that lives past the call.
-                    unsafe {
-                        SHAddToRecentDocs(
-                            SHARD_PATHW.0.cast_unsigned(),
-                            Some(file.as_ptr().cast()),
-                        );
+                    if !cfg!(feature = "standalone-pilot") {
+                        unsafe {
+                            SHAddToRecentDocs(
+                                SHARD_PATHW.0.cast_unsigned(),
+                                Some(file.as_ptr().cast()),
+                            );
+                        }
                     }
                     return Ok(true);
                 }

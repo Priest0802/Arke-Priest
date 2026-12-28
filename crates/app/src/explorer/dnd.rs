@@ -1412,6 +1412,22 @@ impl FileDrag {
         window: &Window,
         cx: &App,
     ) -> DropDecision {
+        if crate::standalone_pilot::ACTIVE
+            && matches!(
+                self.source,
+                Source::External | Source::Virtual | Source::Shell | Source::Recycled
+            )
+        {
+            return DropDecision {
+                op: Op::Nothing,
+                accepts: false,
+                ole_effect: None,
+                highlight: Highlight::Off,
+                label: None,
+                keys_matter: false,
+                spring: None,
+            };
+        }
         let dest_volume = dest.and_then(volume);
         let dest = dest.map(|path| {
             let (useful, here) = self.useful(target, path);
@@ -1446,6 +1462,14 @@ impl FileDrag {
     /// Whether the favorites can add what is dragged, as the drop policy says for a place that
     /// only adds to them.
     pub(crate) fn adds_favorites(&self) -> bool {
+        if crate::standalone_pilot::ACTIVE
+            && matches!(
+                self.source,
+                Source::External | Source::Virtual | Source::Shell | Source::Recycled
+            )
+        {
+            return false;
+        }
         let decision = policy::decide(&DropInput {
             source: self.source,
             payload: Payload {
@@ -2275,6 +2299,17 @@ fn carry_out(
     window: &mut Window,
     cx: &mut App,
 ) -> bool {
+    if crate::standalone_pilot::ACTIVE
+        && matches!(
+            drag.source,
+            Source::External | Source::Virtual | Source::Shell | Source::Recycled
+        )
+    {
+        crate::platform::sys::show_drop_effect(None);
+        finish_drop(cx);
+        return false;
+    }
+
     let (target, dest) = place.seen(&drag, cx);
     let decision = drag.decide(target, place.zone(window, cx), dest.as_deref(), window, cx);
     if drag.source == Source::External
@@ -2734,6 +2769,17 @@ pub(crate) fn apply(
     window: &mut Window,
     cx: &mut App,
 ) -> bool {
+    if crate::standalone_pilot::ACTIVE
+        && matches!(
+            drag.source,
+            Source::External | Source::Virtual | Source::Shell | Source::Recycled
+        )
+    {
+        crate::platform::sys::show_drop_effect(None);
+        finish_drop(cx);
+        return false;
+    }
+
     let modifiers = drag.modifiers(window);
     log::info!(
         "drop {} items ({:?}) on {} (right {}, Alt {}, Ctrl {}, Shift {}; {:?}): {:?}",

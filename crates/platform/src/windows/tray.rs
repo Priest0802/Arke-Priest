@@ -338,7 +338,7 @@ fn show_menu(hwnd: HWND) {
     };
     let labels = labels(UPDATE.lock().as_deref());
     let open = wide(&labels.open);
-    let takeover = wide(&labels.takeover);
+    let takeover = (!labels.takeover.is_empty()).then(|| wide(&labels.takeover));
     let quit = wide(&labels.quit);
     let update: Option<Vec<u16>> = labels.update.as_deref().map(wide);
     // SAFETY: a new popup menu; nothing is passed.
@@ -363,14 +363,16 @@ fn show_menu(hwnd: HWND) {
         MF_UNCHECKED
     };
     // SAFETY: the menu is ours; the string outlives the call.
-    let _ = unsafe {
-        AppendMenuW(
-            *menu,
-            MF_STRING | checked,
-            MENU_TAKEOVER,
-            PCWSTR(takeover.as_ptr()),
-        )
-    };
+    if let Some(takeover) = &takeover {
+        let _ = unsafe {
+            AppendMenuW(
+                *menu,
+                MF_STRING | checked,
+                MENU_TAKEOVER,
+                PCWSTR(takeover.as_ptr()),
+            )
+        };
+    }
     // SAFETY: the menu is ours.
     let _ = unsafe { AppendMenuW(*menu, MF_SEPARATOR, 0, PCWSTR::null()) };
     // SAFETY: the menu is ours; the string outlives the call.

@@ -58,6 +58,9 @@ impl Recovery {
     }
 
     fn ensure_script(&self) -> Result<(), String> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err("standalone pilot: recovery capture disabled".into());
+        }
         std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
         let path = self.script();
         match std::fs::OpenOptions::new()
@@ -121,6 +124,9 @@ impl Recovery {
     }
 
     pub(crate) fn prepare(&self, exe: &Path, explicit: bool) -> Result<(), String> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err("standalone pilot: new Explorer integration disabled".into());
+        }
         if self.blocked() {
             return Err("Explorer recovery guard is present; integration remains blocked".into());
         }
@@ -141,7 +147,9 @@ impl Recovery {
     }
 
     pub(crate) fn restore(&self, exe: &Path) -> Result<(), String> {
-        if !self.snapshot_exists()? {
+        if crate::standalone_pilot::ACTIVE {
+            crate::standalone_pilot::require_snapshot(self.snapshot_exists())?;
+        } else if !self.snapshot_exists()? {
             return Err(
                 "original recovery snapshot is missing; refusing legacy registry deletion".into(),
             );
@@ -152,4 +160,24 @@ impl Recovery {
 
 pub(crate) fn guard_present() -> bool {
     Recovery::new().is_none_or(|recovery| recovery.blocked())
+}
+
+#[cfg(all(test, feature = "standalone-pilot"))]
+mod standalone_tests {
+    use super::*;
+
+    #[test]
+    fn standalone_pilot_refuses_capture_before_touching_path() {
+        let recovery = Recovery {
+            dir: PathBuf::from(r"C:\SyntheticNoIO\NeverCreate"),
+        };
+        // Both paths return before filesystem operations, irrespective of
+        // the directory/snapshot/guard state.
+        assert!(
+            recovery
+                .prepare(Path::new(r"C:\Synthetic\arke.exe"), true)
+                .is_err()
+        );
+        assert!(recovery.ensure_script().is_err());
+    }
 }

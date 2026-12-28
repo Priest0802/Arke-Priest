@@ -13,10 +13,20 @@ use gpui::{AnyElement, Image, ImageFormat, IntoElement, ParentElement, Styled, d
 
 use crate::theme;
 
-static SMALL: LazyLock<Arc<Image>> =
-    LazyLock::new(|| png(include_bytes!("../assets/brand/arke-32.png")));
-static LARGE: LazyLock<Arc<Image>> =
-    LazyLock::new(|| png(include_bytes!("../assets/brand/arke-96.png")));
+static SMALL: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    png(if crate::standalone_pilot::ENABLED {
+        include_bytes!("../../../design/greyhaven-explorer/greyhaven-explorer-32.png")
+    } else {
+        include_bytes!("../assets/brand/arke-32.png")
+    })
+});
+static LARGE: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    png(if crate::standalone_pilot::ENABLED {
+        include_bytes!("../../../design/greyhaven-explorer/greyhaven-explorer-96.png")
+    } else {
+        include_bytes!("../assets/brand/arke-96.png")
+    })
+});
 
 fn png(bytes: &'static [u8]) -> Arc<Image> {
     Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec()))

@@ -35,6 +35,9 @@ pub(crate) enum EnterIn {
 /// The archive at `path` as a folder, when its name says it is one Arke reads. `None` for any
 /// other, and for one on a server or a phone, which can't be looked into.
 pub(crate) fn as_folder(path: &Path) -> Option<PathBuf> {
+    if crate::standalone_pilot::ACTIVE {
+        return None;
+    }
     arke_core::archive::archive_kind(path.file_name()?.to_str()?)?;
     ArchivePath::new(path, "").map(|place| place.to_path())
 }
@@ -55,6 +58,9 @@ pub(super) fn is_zip(name: &str) -> bool {
 /// The zip at `path` as the folder that takes what is dropped on it (#1490). `None` for any other
 /// file, and for a zip that can't be changed where it is.
 pub(crate) fn into_zip(path: &Path) -> Option<PathBuf> {
+    if crate::standalone_pilot::ACTIVE {
+        return None;
+    }
     as_folder(path).filter(|folder| super::facts::fixed_by_path(folder).is_none())
 }
 
@@ -62,6 +68,9 @@ pub(crate) fn into_zip(path: &Path) -> Option<PathBuf> {
 /// disk, or a path through one (`C:\docs\pack.zip\photos`). `None` for any other. Reads the disk,
 /// only for names an archive could have: not for the UI thread.
 pub(crate) fn place_through(path: &Path) -> Option<PathBuf> {
+    if crate::standalone_pilot::ACTIVE {
+        return None;
+    }
     if arke_core::site::off_disk(path) {
         return None;
     }
@@ -88,6 +97,9 @@ pub(super) fn folder_shortcut_target(shell: &dyn Shell, path: &Path) -> Option<P
 
 /// Whether opening the archive `path` goes into it rather than to a program. Background thread.
 pub(crate) fn opens_here(shell: &dyn Shell, path: &Path) -> bool {
+    if crate::standalone_pilot::ACTIVE {
+        return false;
+    }
     crate::prefs::archives_as_folders()
         || shell.opens_as_folder(path)
         || shell.opens_with_arke(path)
@@ -98,6 +110,9 @@ impl Explorer {
     /// them that Arke goes into, and the shortcuts to a folder (#875, resolved as opening one
     /// does), open where `how` says; nothing happens for the rest.
     pub(super) fn open_archives_in(&self, paths: &[PathBuf], how: EnterIn) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         let candidates: Vec<PathBuf> = paths
             .iter()
             .filter(|path| as_folder(path).is_some() || is_shortcut_file(path))
@@ -126,6 +141,9 @@ impl Explorer {
     /// Opens `folders`, the tops of archives, in tabs or the other pane: as many tabs at once as
     /// "Open in new tab" opens for folders.
     pub(super) fn enter_archives(mut folders: Vec<PathBuf>, how: EnterIn, cx: &mut Context<Self>) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         folders.truncate(MAX_LOCATION_TABS);
         match how {
             EnterIn::Tab { activate } if folders.len() == 1 => {
@@ -150,6 +168,9 @@ impl Explorer {
     /// "Open as a folder": into the archive here, or with several each in a tab of its own. Asks
     /// for no default program: the menu says what happens.
     pub(super) fn open_as_folder(&mut self, archives: &[PathBuf], cx: &mut Context<Self>) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         let mut folders: Vec<PathBuf> =
             archives.iter().filter_map(|path| as_folder(path)).collect();
         if folders.len() > 1 {
@@ -163,6 +184,9 @@ impl Explorer {
     /// folder. Goes into it or opens it as any other file, once it is known what opens it; the
     /// pane waits as for a listing meanwhile.
     pub(super) fn arrived_at_archive(&self, path: PathBuf, folder: PathBuf) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         let shell = Arc::clone(&self.services.shell);
         let tx = self.events_tx.clone();
         let generation = self.dir_service.current_gen();
@@ -185,6 +209,9 @@ impl Explorer {
         folder: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         if self.dir_service.current_gen() != generation {
             return;
         }

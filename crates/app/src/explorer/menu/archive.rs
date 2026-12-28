@@ -274,6 +274,11 @@ impl Explorer {
         again: Again,
         cx: &mut Context<Self>,
     ) {
+        if crate::standalone_pilot::ACTIVE {
+            self.error = Some(arke_core::archive_fs::not_available());
+            cx.notify();
+            return;
+        }
         let name = file_name_of(&work.archive);
         let Some(kind) = archive_kind(&name) else {
             return;
@@ -363,6 +368,11 @@ impl Explorer {
 
     /// [`Self::start_compress`]; `again` when it is that job run again as administrator.
     fn run_compression(&mut self, work: Compression, again: Again, cx: &mut Context<Self>) {
+        if crate::standalone_pilot::ACTIVE {
+            self.error = Some(arke_core::archive_fs::not_available());
+            cx.notify();
+            return;
+        }
         let as_admin = again.is_some();
         let (job, ops) = again.unwrap_or_else(|| {
             let first = work.sources.first().map(|p| file_name_of(p));

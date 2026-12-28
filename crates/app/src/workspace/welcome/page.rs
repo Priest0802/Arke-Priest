@@ -339,6 +339,11 @@ impl WelcomePage {
         };
         let before = connect.takeover;
         f(&mut connect);
+        if crate::standalone_pilot::ACTIVE {
+            connect.takeover = Takeover::Off;
+            connect.autostart = false;
+            connect.start_menu = None;
+        }
         if connect.takeover != before {
             self.turn += 1;
         }
@@ -764,13 +769,15 @@ impl WelcomePage {
                     |c| c.start_menu = c.start_menu.map(|on| !on),
                 )
             }))
-            .child(check(
-                "welcome-autostart",
-                t!(panel::AUTOSTART_TITLE),
-                None,
-                connect.autostart,
-                |c| c.autostart = !c.autostart,
-            ));
+            .when(!crate::standalone_pilot::ACTIVE, |checks| {
+                checks.child(check(
+                    "welcome-autostart",
+                    t!(panel::AUTOSTART_TITLE),
+                    None,
+                    connect.autostart,
+                    |c| c.autostart = !c.autostart,
+                ))
+            });
         div()
             .flex()
             .flex_col()

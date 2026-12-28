@@ -51,6 +51,9 @@ pub(super) enum BackupNote {
 impl Workspace {
     /// Exports to Downloads, falling back to the user profile folder.
     pub(super) fn export_settings(&mut self, cx: &mut Context<Self>) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         let explorer = self.active_view().read(cx);
         let places = Arc::clone(&explorer.places);
         let shell = Arc::clone(&explorer.services.shell);
@@ -123,6 +126,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         self.open_settings(&super::OpenSettings, window, cx);
         let panel = self.pages.settings.as_ref().map(|page| {
             page.panel.update(cx, |panel, cx| {
@@ -143,6 +149,9 @@ pub(super) fn import_settings(
     panel: Option<WeakEntity<SettingsPanel>>,
     cx: &mut App,
 ) {
+    if crate::standalone_pilot::ACTIVE {
+        return;
+    }
     let name = path.file_name().map_or_else(
         || path.display().to_string(),
         |n| n.to_string_lossy().into_owned(),
@@ -194,6 +203,9 @@ pub(super) fn import_settings(
 impl SettingsPanel {
     /// Undo: restores the pre-import settings, keeping the current tabs, window placement and recent folders.
     fn undo_import(&mut self, cx: &mut Context<Self>) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         let Some(BackupNote::Imported { before, .. }) = self.backup.take() else {
             return;
         };
@@ -205,6 +217,9 @@ impl SettingsPanel {
 
     /// "Add these commands": what the imported file runs joins the user's own.
     fn add_imported_programs(&mut self, cx: &mut Context<Self>) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         let Some(BackupNote::Imported { programs, .. }) = &mut self.backup else {
             return;
         };
@@ -229,6 +244,9 @@ impl SettingsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         if *event == InputEvent::Changed {
             return;
         }
@@ -260,6 +278,11 @@ pub(super) fn backup_body(
     window: &Window,
     cx: &mut Context<SettingsPanel>,
 ) -> AnyElement {
+    if crate::standalone_pilot::ACTIVE {
+        return div()
+            .child("Settings import/export is disabled in the disposable pilot.")
+            .into_any_element();
+    }
     let field = crate::components::field(input, window, cx)
         .flex_1()
         .min_w_0();

@@ -176,6 +176,9 @@ struct Paths<'a> {
 impl Command {
     /// Reads a setting. `None` when it is empty: the setting is off.
     pub(crate) fn parse(line: &str, usage: Use) -> Option<Result<Self, TemplateError>> {
+        if crate::standalone_pilot::ACTIVE {
+            return None;
+        }
         let line = line.trim();
         (!line.is_empty()).then(|| Self::parse_line(line, usage))
     }
@@ -598,6 +601,9 @@ pub(crate) struct Preview {
 impl Preview {
     /// Reads the setting. `None` when it is empty: the setting is off.
     pub(crate) fn parse(line: &str) -> Option<Result<Self, TemplateError>> {
+        if crate::standalone_pilot::ACTIVE {
+            return None;
+        }
         let line = line.trim();
         (!line.is_empty()).then(|| Self::parse_line(line))
     }
@@ -779,6 +785,9 @@ fn list_bytes(sources: &[PathBuf]) -> Vec<u8> {
 
 /// Writes the list file in the temp folder, removing Arke's list files from earlier hand-offs.
 fn write_list(sources: &[PathBuf]) -> io::Result<PathBuf> {
+    if crate::standalone_pilot::ACTIVE {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let dir = std::env::temp_dir();
     remove_old_lists(&dir);

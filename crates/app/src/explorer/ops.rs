@@ -1442,6 +1442,9 @@ impl JobEnv {
     /// Takes away the folder "Move to new folder" made, after an undo took the items out of it:
     /// only while it is empty. Background thread.
     fn unmake_folder(&self, folder: &Path) -> Result<(), ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         if !in_archive(folder) {
             return std::fs::remove_dir(folder).map_err(ShellError::from);
         }
@@ -1452,6 +1455,9 @@ impl JobEnv {
 
     /// Makes the folder [`Self::unmake_folder`] took away. Background thread.
     fn make_folder_again(&self, folder: &Path) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         if !in_archive(folder) {
             let _ = std::fs::create_dir(folder);
             return;
@@ -1826,6 +1832,9 @@ fn source_of(settled: &SettledOp, path: &Path) -> PathBuf {
 /// Those names were free, so the first run made them, for folders it then couldn't read. Only empty
 /// ones go, and never what a link points at. Background thread.
 fn remove_empty_starts(settled: &SettledOp) {
+    if crate::standalone_pilot::ACTIVE {
+        return;
+    }
     let targets = settled
         .items
         .iter()
@@ -2314,6 +2323,9 @@ impl Explorer {
 
     /// Ctrl+C: the text selected in the preview while there is some (#273), else the files.
     pub(super) fn copy_files(&mut self, _: &CopyFiles, _: &mut Window, cx: &mut Context<Self>) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         if self.copy_preview_text(cx) {
             return;
         }
@@ -2321,11 +2333,17 @@ impl Explorer {
     }
 
     pub(super) fn cut_files(&mut self, _: &CutFiles, _: &mut Window, cx: &mut Context<Self>) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         self.put_on_clipboard(true, cx);
     }
 
     /// Puts the selected files on the clipboard, to be moved (`cut`) or copied.
     pub(super) fn put_on_clipboard(&mut self, cut: bool, cx: &mut Context<Self>) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         let targets = self.selected_targets();
         // Moving something out of an archive changes it.
         if targets.is_empty() || (cut && self.refused_in_archive(&targets[0].0, cx)) {
@@ -2443,6 +2461,9 @@ impl Explorer {
     }
 
     pub(super) fn paste_files(&mut self, _: &PasteFiles, _: &mut Window, cx: &mut Context<Self>) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         let Some(dest) = self.current_path().map(PathBuf::from) else {
             return;
         };
@@ -2452,6 +2473,9 @@ impl Explorer {
     /// Pastes the clipboard's files (or a picture or text, as a new file) into `dest`: the folder
     /// shown, or one of its folders from that folder's menu (#1087).
     pub(crate) fn paste_into(&mut self, dest: PathBuf, cx: &mut Context<Self>) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         if self.refused_in_archive(&dest, cx) {
             return;
         }
@@ -2604,6 +2628,9 @@ impl Explorer {
     /// that is the folder shown. Made like any new file, so Ctrl+Z removes it. The clipboard is
     /// read and the picture encoded on a background thread.
     fn paste_data_as_file(&mut self, dest: &Path, cx: &mut Context<Self>) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         // Only checks listed items, as for a new text document; another folder is listed on the
         // background thread.
         let listed: Option<HashSet<String>> = self
@@ -2903,6 +2930,9 @@ impl Explorer {
 
     /// Recycles or deletes the selection. In the shelf's list it only leaves the shelf.
     fn delete(&mut self, recycle: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::standalone_pilot::ACTIVE && recycle {
+            return;
+        }
         if self.shows_shelf() {
             self.take_selected_off_shelf(cx);
             return;
@@ -2964,6 +2994,9 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if crate::standalone_pilot::ACTIVE && recycle {
+            return false;
+        }
         if paths.iter().any(|p| self.refused_in_archive(p, cx)) {
             return false;
         }
@@ -3751,6 +3784,9 @@ impl Explorer {
     /// Both steps run in order on one background thread. Ctrl+Z undoes the move and takes the
     /// folder away again.
     pub(super) fn move_into_new_folder(&mut self, cx: &mut Context<Self>) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         if self.search.mode {
             return;
         }
@@ -4015,6 +4051,22 @@ impl Explorer {
     }
 
     fn redo_by_id(&mut self, id: Option<u64>, cx: &mut Context<Self>) {
+        if crate::standalone_pilot::ACTIVE
+            && id.is_some_and(|id| {
+                cx.try_global::<RedoStack>().is_some_and(|history| {
+                    history
+                        .entries
+                        .iter()
+                        .any(|entry| entry.id == id && entry.into_new.is_some())
+                })
+            })
+        {
+            self.notice.text =
+                Some("Composite move redo is disabled in the disposable pilot.".into());
+            cx.notify();
+            return;
+        }
+
         let Some(entry) = id.and_then(|id| RedoStack::take(cx, id)) else {
             self.notice.text = Some(t!("redo.nothing").into_owned());
             cx.notify();
@@ -4058,6 +4110,22 @@ impl Explorer {
     }
 
     fn undo_by_id(&mut self, id: Option<u64>, cx: &mut Context<Self>) {
+        if crate::standalone_pilot::ACTIVE
+            && id.is_some_and(|id| {
+                cx.try_global::<UndoHistory>().is_some_and(|history| {
+                    history
+                        .entries
+                        .iter()
+                        .any(|entry| entry.id == id && entry.into_new.is_some())
+                })
+            })
+        {
+            self.notice.text =
+                Some("Composite move undo is disabled in the disposable pilot.".into());
+            cx.notify();
+            return;
+        }
+
         if id.is_some_and(|id| UndoHistory::is_blocked(cx, id)) {
             self.notice.text = Some(t!("undo.blocked").into_owned());
             cx.notify();
@@ -4438,6 +4506,9 @@ impl Explorer {
     }
 
     pub(crate) fn run_op(&mut self, op: FileOp, follow: OpFollowUp, cx: &mut Context<Self>) {
+        if crate::standalone_pilot::ACTIVE && follow.into_new.is_some() {
+            return;
+        }
         let env = JobEnv {
             merged: follow.merged.clone(),
             ..self.job_env(false, cx)

@@ -117,6 +117,9 @@ pub(crate) enum HostError {
 /// Entry point of `arke.exe --thumb-host`: answers requests until Arke closes its input or none
 /// comes for [`IDLE`].
 pub(crate) fn run() {
+    if crate::standalone_pilot::ACTIVE {
+        return;
+    }
     let (tx, rx) = flume::unbounded::<Request>();
     let _ = std::thread::Builder::new()
         .name("thumb-host-in".into())
@@ -481,6 +484,11 @@ fn exchange(
     path: &Path,
     max_side: u32,
 ) -> Result<Option<Reply>, HostError> {
+    if crate::standalone_pilot::ACTIVE {
+        return Err(HostError::Unavailable(
+            "disabled in disposable pilot".into(),
+        ));
+    }
     for attempt in 0..2 {
         if state.host.is_none() {
             if state.blocked_until.is_some_and(|t| Instant::now() < t) {
@@ -566,6 +574,9 @@ fn host_command() -> std::io::Result<Command> {
 static BLOCK_SPAWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn spawn() -> std::io::Result<Host> {
+    if crate::standalone_pilot::ACTIVE {
+        return Err(std::io::ErrorKind::Unsupported.into());
+    }
     // ARKE_TEST_HOST_BLOCKED simulates a machine that blocks child processes.
     if std::env::var_os("ARKE_TEST_HOST_BLOCKED").is_some() {
         return Err(std::io::Error::other("blocked (test)"));

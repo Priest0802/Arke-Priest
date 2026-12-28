@@ -68,6 +68,9 @@ fn remote(path: &Path) -> Option<RemoteUrl> {
 
 /// Lets only a path on this PC's file system on to the Windows shell.
 fn on_disk(path: &Path) -> Result<(), ShellError> {
+    if crate::standalone_pilot::ACTIVE && !crate::standalone_pilot::allowed_fixture_path(path) {
+        return Err(ShellError::Unsupported);
+    }
     match site_of(path) {
         Site::Disk => Ok(()),
         Site::Server(_) => Err(ShellError::NotOnRemote),
@@ -966,6 +969,9 @@ impl RemoteItems {
 
 /// A fresh folder under the cache for one staging (clipboard, drag out, copy between servers).
 fn stage_dir(remotes: &Remotes) -> std::io::Result<PathBuf> {
+    if crate::standalone_pilot::ACTIVE {
+        return Err(std::io::ErrorKind::Unsupported.into());
+    }
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let stamp = SystemTime::now()
@@ -1049,6 +1055,9 @@ const CACHE_MAX_AGE: Duration = Duration::from_hours(24);
 /// (opened files, previews) not used for as long and not open in a program now. Only touches
 /// the folders Arke makes there. Background thread.
 pub(crate) fn prune_cache(dir: &Path, now: SystemTime) {
+    if crate::standalone_pilot::ACTIVE {
+        return;
+    }
     let Ok(read) = std::fs::read_dir(dir) else {
         return;
     };
@@ -1171,6 +1180,15 @@ pub(crate) fn start(
     store: &gpui::Entity<crate::settings::SettingsStore>,
     cx: &gpui::App,
 ) -> Arc<Remotes> {
+    if crate::standalone_pilot::ACTIVE {
+        return Remotes::new_local_only(arke_remote::RemotesConfig {
+            known_hosts: None,
+            cache_dir: crate::paths::remote_cache_dir(),
+            secrets: Arc::new(arke_remote::creds::NoSecrets),
+            transport: Arc::new(NoHttp),
+            portable: Arc::new(arke_remote::mtp::NoDevices),
+        });
+    }
     let known_hosts = crate::paths::known_hosts_file();
     let transport: Arc<dyn arke_remote::dav::Transport> =
         match crate::platform::sys::webdav_transport() {
@@ -1180,7 +1198,11 @@ pub(crate) fn start(
     let remotes = Remotes::new(arke_remote::RemotesConfig {
         known_hosts,
         cache_dir: crate::paths::remote_cache_dir(),
-        secrets: Arc::new(crate::platform::sys::SystemSecrets),
+        secrets: if crate::standalone_pilot::ENABLED {
+            Arc::new(arke_remote::creds::NoSecrets)
+        } else {
+            Arc::new(crate::platform::sys::SystemSecrets)
+        },
         transport,
         portable: system_portable(),
     });
@@ -1194,10 +1216,12 @@ pub(crate) fn start(
         }
     }
     // Passwords saved by host alone, before 0.12.3, go under their location's name.
-    crate::explorer::spawn_thread("remote-saved-passwords", move || {
-        use arke_remote::creds::SecretStore as _;
-        crate::platform::sys::SystemSecrets.adopt_host_passwords(&places);
-    });
+    if !crate::standalone_pilot::ENABLED {
+        crate::explorer::spawn_thread("remote-saved-passwords", move || {
+            use arke_remote::creds::SecretStore as _;
+            crate::platform::sys::SystemSecrets.adopt_host_passwords(&places);
+        });
+    }
     for origin in &store.read(cx).settings.insecure_http {
         if let Some(url) = remote(Path::new(origin)) {
             remotes.set_insecure_allowed(&url, true);
@@ -1343,6 +1367,9 @@ impl RemoteShell {
 
     /// `paths` as virtual files for another program; `None` when some are on the disk.
     fn virtual_items(&self, paths: &[PathBuf], cut: bool) -> Option<Arc<RemoteItems>> {
+        if crate::standalone_pilot::ACTIVE {
+            return None;
+        }
         let all = !paths.is_empty() && paths.iter().all(|path| Origin::of(path).is_some());
         all.then(|| {
             let (remotes, archives) = (Arc::clone(&self.remotes), self.archives.clone());
@@ -1370,6 +1397,9 @@ impl RemoteShell {
     /// Local copies on the clipboard, downloaded first (up to [`STAGE_MAX`]): what other
     /// programs get when the items can't go there as virtual files.
     fn set_staged(&self, files: &ClipboardFiles) -> Result<u32, ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         let mut paths = files.paths.clone();
         if paths.iter().any(|path| in_archive(path)) {
             let items = self.virtual_items(&paths, false);
@@ -1399,6 +1429,16 @@ impl RemoteShell {
     /// Whether `op` has nothing to do with archives. One that has is `archive_ops`' business, and
     /// refused whole where there are none as folders.
     fn outside_archives(&self, op: &FileOp) -> Result<bool, ShellError> {
+        if crate::standalone_pilot::ACTIVE && matches!(op, FileOp::Delete { recycle: true, .. }) {
+            return Err(ShellError::Unsupported);
+        }
+        if crate::standalone_pilot::ACTIVE
+            && (Self::touches(op, |path| {
+                !crate::standalone_pilot::allowed_fixture_path(path)
+            }) || !crate::standalone_pilot::fixture_tree_plain())
+        {
+            return Err(ShellError::Unsupported);
+        }
         let outside = !Self::touches(op, in_archive);
         if !outside && self.archives.is_none() {
             return Err(ShellError::NotInArchive);
@@ -1704,7 +1744,9 @@ fn outcome(result: Result<(), ShellError>) -> Result<OpOutcome, ShellError> {
 impl Shell for RemoteShell {
     fn load_places(&self) -> Vec<Place> {
         let mut places = self.inner.load_places();
-        places.extend(phone_places());
+        if !crate::standalone_pilot::ACTIVE {
+            places.extend(phone_places());
+        }
         places
     }
     fn quick_access_pinned(&self) -> Option<Vec<PathBuf>> {
@@ -1723,6 +1765,9 @@ impl Shell for RemoteShell {
         self.inner.disk_spaces(roots)
     }
     fn open(&self, path: &Path, sort: Option<arke_core::SortSpec>) -> Result<(), ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         if let Some(url) = remote(path) {
             let local = self.remotes.fetch(&url, OPEN_MAX).map_err(|e| match e {
                 // The user is asked before it goes on there (#381, #1404).
@@ -1740,6 +1785,12 @@ impl Shell for RemoteShell {
         paths: &[PathBuf],
         sort: Option<arke_core::SortSpec>,
     ) -> Vec<(PathBuf, ShellError)> {
+        if crate::standalone_pilot::ACTIVE {
+            return paths
+                .iter()
+                .map(|path| (path.clone(), ShellError::Unsupported))
+                .collect();
+        }
         // Remote files are downloaded and opened one by one. (Those in archives were unpacked all
         // at once before: `local_copies`.)
         let (elsewhere, local): (Vec<PathBuf>, Vec<PathBuf>) =
@@ -1996,6 +2047,9 @@ impl Shell for RemoteShell {
         self.inner.recycle_purge(items, progress)
     }
     fn set_clipboard_files(&self, files: &ClipboardFiles) -> Result<u32, ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         let packed: Vec<ArchivePath> = files
             .paths
             .iter()
@@ -2032,6 +2086,9 @@ impl Shell for RemoteShell {
         Ok(seq)
     }
     fn clipboard_files(&self) -> Result<Option<(ClipboardFiles, u32)>, ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Ok(None);
+        }
         let record = self.clip.lock().clone();
         if let Some(record) = record
             && (self.inner.clipboard_seq() == record.seq
@@ -2046,6 +2103,9 @@ impl Shell for RemoteShell {
         self.inner.clipboard_files()
     }
     fn set_clipboard_remote(&self, items: &Arc<RemoteItems>) -> Result<u32, ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         self.inner.set_clipboard_remote(items)
     }
     fn archive_items(&self, paths: &[PathBuf]) -> Option<Arc<RemoteItems>> {
@@ -2086,27 +2146,48 @@ impl Shell for RemoteShell {
         }
     }
     fn clipboard_is_remote(&self, seq: u32) -> bool {
+        if crate::standalone_pilot::ACTIVE {
+            return false;
+        }
         self.inner.clipboard_is_remote(seq)
     }
     fn clipboard_virtual_files(&self) -> Result<Option<crate::platform::VirtualDrop>, ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Ok(None);
+        }
         self.inner.clipboard_virtual_files()
     }
     fn clear_clipboard_if(&self, seq: u32) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         self.inner.clear_clipboard_if(seq);
     }
     fn clipboard_seq(&self) -> u32 {
+        if crate::standalone_pilot::ACTIVE {
+            return 0;
+        }
         self.inner.clipboard_seq()
     }
     fn clipboard_has_files(&self) -> bool {
+        if crate::standalone_pilot::ACTIVE {
+            return false;
+        }
         self.inner.clipboard_has_files()
     }
     fn clipboard_has_paths(&self) -> bool {
+        if crate::standalone_pilot::ACTIVE {
+            return false;
+        }
         self.inner.clipboard_has_paths()
     }
     fn clipboard_can_paste(&self) -> bool {
         self.inner.clipboard_can_paste()
     }
     fn clipboard_has_data(&self) -> bool {
+        if crate::standalone_pilot::ACTIVE {
+            return false;
+        }
         self.inner.clipboard_has_data()
     }
     fn clipboard_data(&self) -> Result<Option<crate::shell::ClipboardData>, ShellError> {
@@ -2358,9 +2439,15 @@ impl Shell for RemoteShell {
         self.inner.shell_drop_handler(paths, folder, handler, group)
     }
     fn set_clipboard_text(&self, text: &str) -> Result<(), ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         self.inner.set_clipboard_text(text)
     }
     fn reveal_in_explorer(&self, path: &Path, select: bool) -> Result<(), ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         on_disk(path)?;
         self.inner.reveal_in_explorer(path, select)
     }
@@ -2602,6 +2689,9 @@ impl Shell for RemoteShell {
         self.inner.smb_folder(address)
     }
     fn connects_smb(&self) -> bool {
+        if crate::standalone_pilot::ACTIVE {
+            return false;
+        }
         self.inner.connects_smb()
     }
     fn net_disconnect(&self, drive: &Path) -> Result<(), ShellError> {
@@ -2738,6 +2828,9 @@ pub(crate) fn phones_changed(remotes: Arc<Remotes>, cx: &mut gpui::App) {
 /// Reads which phones are connected (in the background), now and after each of `again`, and, when
 /// that changed, has every sidebar list its places again. A later call takes over from this one.
 fn read_phones(remotes: Arc<Remotes>, again: &'static [Duration], cx: &mut gpui::App) {
+    if crate::standalone_pilot::ACTIVE {
+        return;
+    }
     let turn = PHONES_ASKED.fetch_add(1, Ordering::Relaxed) + 1;
     let superseded = move || PHONES_ASKED.load(Ordering::Relaxed) != turn;
     cx.spawn(async move |cx| {

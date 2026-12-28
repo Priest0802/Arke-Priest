@@ -92,6 +92,11 @@ impl Handler {
     /// when COM works they never hold an empty `DelegateExecute` on the way, not even while
     /// repairing a registration (#540). A check that passes again changes nothing.
     fn register(&self, win_e: bool) -> Result<folder_handler::Applied, folder_handler::Error> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(folder_handler::Error::Registry(
+                "standalone pilot: registration disabled".into(),
+            ));
+        }
         let now = if folder_handler::uses_com(&*self.registry) {
             VerbMode::Com
         } else {
@@ -140,6 +145,9 @@ impl Handler {
     /// gives way to the copy that runs, as `sync` always did: the setting is the same for every
     /// copy of this account (a portable copy never gets here).
     pub(crate) fn repair_com_server(&self) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         let exists = |path: &Path| path.exists();
         let server = match folder_handler::com_server(&*self.registry, &self.exe, &exists) {
             Ok(server) => format!("{server:?}"),
@@ -159,6 +167,10 @@ impl Handler {
     /// Makes the registry match `wanted`: on registers (or repairs) the handler, Win+E included
     /// only with `win_e`; off restores the previous values when Arke registered anything.
     pub(crate) fn sync(&self, wanted: bool, win_e: bool) {
+        if crate::standalone_pilot::ACTIVE {
+            // No legacy apply or no-backup cleanup through this path.
+            return;
+        }
         if wanted {
             match self.register(win_e) {
                 Ok(done) if done.dropped > 0 => log::info!(
@@ -187,6 +199,10 @@ impl Handler {
     /// First-pilot real registry path. Startup never creates a baseline, and the
     /// native Win+E handler stays untouched. A failed prepare performs no registry writes.
     fn sync_pilot(&self, wanted: bool, explicit: bool) {
+        if crate::standalone_pilot::ACTIVE && wanted {
+            log::warn!("standalone pilot: new Explorer integration disabled");
+            return;
+        }
         let Some(recovery) = &self.recovery else {
             return;
         };
@@ -200,7 +216,7 @@ impl Handler {
                     "folder integration incomplete; original recovery snapshot retained: {err}"
                 );
             }
-        } else if explicit && recovery.has_snapshot() {
+        } else if explicit && (crate::standalone_pilot::ACTIVE || recovery.has_snapshot()) {
             self.restore();
         }
     }
@@ -218,6 +234,21 @@ impl Handler {
 
     /// Puts the registry back and removes the backup.
     pub(crate) fn restore(&self) -> bool {
+        if crate::standalone_pilot::ACTIVE {
+            // The independent helper alone may restore exact original evidence.
+            // Missing/unknown snapshot or identity, mismatch, and nonzero exit all block.
+            return match self.recovery.as_ref().map(|r| r.restore(&self.exe)) {
+                Some(Ok(())) => true,
+                Some(Err(err)) => {
+                    log::warn!("independent Explorer recovery incomplete: {err}");
+                    false
+                }
+                None => {
+                    log::warn!("independent Explorer recovery unavailable");
+                    false
+                }
+            };
+        }
         if let Some(recovery) = &self.recovery {
             if !recovery.has_snapshot() {
                 return !folder_handler::handled_by(&*self.registry, &self.exe);
@@ -402,6 +433,9 @@ fn run(mut handler: Handler, rx: &flume::Receiver<Wish>) {
 /// resident or not (a standalone Arke started through the folder verb keeps it repaired too). Only
 /// the resident Arke answers COM, so only it decides whether the verbs use it.
 pub(crate) fn follow_registration(store: &Entity<SettingsStore>, resident: bool, cx: &mut App) {
+    if crate::standalone_pilot::ACTIVE {
+        return;
+    }
     if crate::paths::is_portable() {
         log::info!("portable: no folder handler registration");
         // A portable copy never mutates the registry automatically in the first pilot.
@@ -553,7 +587,11 @@ pub(crate) enum RestoreError {
 /// the shell alone or Arke never registered.
 pub(crate) fn restore_folder_handler() -> Result<(), RestoreError> {
     let Some(handler) = Handler::real() else {
-        return Ok(());
+        return if crate::standalone_pilot::ACTIVE {
+            Err(RestoreError::Failed)
+        } else {
+            Ok(())
+        };
     };
     // What Arke registered machine-wide for this exe goes too (#451, #629): one approval prompt
     // when there is something; declined, it stays, harmless on its own.
@@ -595,6 +633,28 @@ mod tests {
     use arke_core::folder_handler::{MemoryBackup, MemoryRegistry, RegValue};
     use gpui::TestAppContext;
     use std::time::{Duration, Instant};
+
+    #[cfg(feature = "standalone-pilot")]
+    #[test]
+    fn standalone_pilot_blocks_mutation_and_missing_recovery() {
+        let reg = Arc::new(MemoryRegistry::default());
+        let backup = Arc::new(MemoryBackup::default());
+        let handler = Handler::new(
+            reg.clone(),
+            backup.clone(),
+            PathBuf::from(r"C:\Synthetic\arke.exe"),
+        )
+        .with_com_check(Arc::new(|| panic!("pilot must not probe COM")));
+        let before = reg.writes();
+        assert!(handler.register(true).is_err());
+        handler.repair_com_server();
+        handler.sync(true, true);
+        handler.sync(false, false);
+        handler.sync_pilot(true, true);
+        assert!(!handler.restore());
+        assert_eq!(reg.writes(), before);
+        assert!(backup.load().unwrap().is_none());
+    }
 
     const DIR_CMD: &str = r"Software\Classes\Folder\shell\open\command";
     const EXPLORE_CMD: &str = r"Software\Classes\Folder\shell\explore\command";

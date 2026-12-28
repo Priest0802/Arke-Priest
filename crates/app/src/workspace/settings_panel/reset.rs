@@ -419,6 +419,9 @@ impl SettingsPanel {
     /// "Export a backup first": the export goes to Downloads (General › Settings data says where)
     /// and the confirmation closes, to be asked again once the backup is there.
     fn export_before_reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         self.cancel_reset(&CancelReset, window, cx);
         cx.emit(SettingsEvent::Export);
     }
@@ -545,18 +548,20 @@ impl SettingsPanel {
                         },
                     )),
                 )
-                .child(
-                    Button::new(
-                        "settings-reset-export",
-                        t!("settings.reset_export_first").into_owned(),
+                .when(!crate::standalone_pilot::ACTIVE, |dialog| {
+                    dialog.child(
+                        Button::new(
+                            "settings-reset-export",
+                            t!("settings.reset_export_first").into_owned(),
+                        )
+                        .key_stop()
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, window, cx| {
+                                this.export_before_reset(window, cx);
+                            },
+                        )),
                     )
-                    .key_stop()
-                    .on_click(cx.listener(
-                        |this, _: &ClickEvent, window, cx| {
-                            this.export_before_reset(window, cx);
-                        },
-                    )),
-                ),
+                }),
             );
         Some(dialog.into_any_element())
     }

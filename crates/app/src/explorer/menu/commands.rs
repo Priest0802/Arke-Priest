@@ -36,6 +36,10 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) {
         use MenuCommand as C;
+        if crate::standalone_pilot::ACTIVE && matches!(command, C::OpenWith(_) | C::MoveToNewFolder)
+        {
+            return;
+        }
         if self.run_tag_row(command, cx) {
             return;
         }
@@ -257,6 +261,9 @@ impl Explorer {
                 }
             }
             C::OpenWith(ix) => {
+                if crate::standalone_pilot::ACTIVE {
+                    return;
+                }
                 let app = open_with_list(&SettingsStore::global(cx).read(cx).settings)
                     .into_iter()
                     .nth(ix)
@@ -387,6 +394,9 @@ impl Explorer {
                 }
             }
             C::ImportSettings => {
+                if crate::standalone_pilot::ACTIVE {
+                    return;
+                }
                 if let Some((path, false)) = targets.first().cloned() {
                     cx.emit(ExplorerEvent::ImportSettings(path));
                 }
@@ -395,6 +405,9 @@ impl Explorer {
             C::ToggleSync => cx.emit(ExplorerEvent::ToggleSync),
             C::ToggleCompare => cx.emit(ExplorerEvent::ToggleCompare),
             C::SetBackground => {
+                if crate::standalone_pilot::ACTIVE {
+                    return;
+                }
                 if let Some((path, false)) = targets.first().cloned() {
                     crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
                         store.update(|s| s.background_image = Some(path), cx);

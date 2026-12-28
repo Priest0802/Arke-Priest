@@ -195,12 +195,18 @@ fn appdata() -> Result<PathBuf, ShellError> {
 /// Creates or removes the Startup folder shortcut. It points at this exe with `--background`
 /// (stay resident without a window). Just a file in the profile, no registry. Background thread.
 fn set_autostart(on: bool) -> Result<(), ShellError> {
+    if crate::standalone_pilot::ACTIVE {
+        return Err(ShellError::Unsupported);
+    }
     set_shortcut(&autostart_shortcut(&appdata()?), on, "--background")
 }
 
 /// Creates or removes the Start menu shortcut to this exe. Rewritten on every start while on, so
 /// it follows a moved exe. Just a file in the profile, no registry. Background thread.
 fn set_start_menu(on: bool) -> Result<(), ShellError> {
+    if crate::standalone_pilot::ACTIVE {
+        return Err(ShellError::Unsupported);
+    }
     set_shortcut(&start_menu_shortcut(&appdata()?), on, "")
 }
 
@@ -260,7 +266,10 @@ fn taskbar_identity() -> (&'static str, &'static Path) {
     let (id, exe) = IDENTITY.get_or_init(|| {
         let exe = std::env::current_exe().unwrap_or_default();
         (
-            app_id::for_exe(&exe, crate::update::installed_by_setup()),
+            app_id::for_exe(
+                &exe,
+                !crate::standalone_pilot::ENABLED && crate::update::installed_by_setup(),
+            ),
             exe,
         )
     });
@@ -272,6 +281,9 @@ fn taskbar_identity() -> (&'static str, &'static Path) {
 /// Arke's Start menu shortcut. Follows `%APPDATA%`, so a test profile stays in its temp folder.
 /// Background thread.
 fn update_pinned_shortcuts() -> Result<usize, ShellError> {
+    if crate::standalone_pilot::ACTIVE {
+        return Err(ShellError::Unsupported);
+    }
     let appdata = appdata()?;
     let [taskbar, implicit] = app_id::pin_folders(&appdata);
     let mut shortcuts = app_id::shortcuts_in(&taskbar, false);
@@ -326,6 +338,7 @@ pub(crate) fn taskbar_app_id() -> &'static str {
 /// AppUserModelID, and each window takes its taskbar properties off as it is destroyed. Before the
 /// first window and the jump list.
 pub(crate) fn take_taskbar_identity() {
+    // The private binary uses its own path-specific identity, not Arke's pinned shortcuts.
     app_id::set_for_process(taskbar_identity().0);
     gpui_windows::set_destroy_handler(app_id::forget_window);
 }
@@ -419,7 +432,7 @@ pub(crate) fn wait_ui_busy(timeout: Option<std::time::Duration>) {
 /// whatever the process that opened it was started with (`--background`). UI thread, as the window
 /// opens. Not in tests, whose windows aren't the system's.
 pub(crate) fn label_app_window(window: WindowRef) {
-    if cfg!(test) {
+    if crate::standalone_pilot::ACTIVE || cfg!(test) {
         return;
     }
     let (id, exe) = taskbar_identity();
@@ -482,6 +495,9 @@ pub(crate) fn drop_for_shell(
 /// The virtual files of the drop being handled, read from its source now; `None` when the drop
 /// carries no data to read (nothing to do). UI thread, while the drop is handled.
 pub(crate) fn take_virtual_drop() -> Option<Result<virtual_drop::VirtualDrop, ShellError>> {
+    if crate::standalone_pilot::ACTIVE {
+        return None;
+    }
     take_dropped_data().map(|data| virtual_drop::VirtualDrop::take(&data).map_err(ShellError::from))
 }
 
@@ -624,6 +640,9 @@ pub(crate) fn modal_drag() -> gpui_windows::ModalDragGuard {
 /// Asks the program that put files on the clipboard for them, until the result drops
 /// ([`virtual_drop::ask_for_files`]). On a [`clipboard_thread`].
 pub(crate) fn ask_for_clipboard_files() -> Option<virtual_drop::AskedFiles> {
+    if crate::standalone_pilot::ACTIVE {
+        return None;
+    }
     virtual_drop::ask_for_files()
 }
 
@@ -634,6 +653,9 @@ pub(crate) fn paste_clipboard_object(
     owner: Option<WindowRef>,
     progress: &std::sync::Arc<crate::shell::OpProgress>,
 ) -> (Result<OpOutcome, ShellError>, Option<crate::shell::Undo>) {
+    if crate::standalone_pilot::ACTIVE {
+        return (Err(ShellError::Unsupported), None);
+    }
     let (result, undo) = fileops::perform_clipboard_paste(dest, owner, progress);
     (result.map_err(ShellError::from), undo)
 }
@@ -650,6 +672,9 @@ pub(crate) fn bring_over_files(
     dest: &Path,
     progress: &Arc<crate::shell::OpProgress>,
 ) -> Result<crate::shell::BroughtOver, ShellError> {
+    if crate::standalone_pilot::ACTIVE {
+        return Err(ShellError::Unsupported);
+    }
     use crate::shell::BroughtOver;
     use std::sync::atomic::Ordering;
     let staging = vmware_staging(
@@ -719,6 +744,9 @@ fn bytes_under(dir: &Path) -> u64 {
 /// class for programs running as administrator (`machine_class.rs`). `None` for any other command
 /// line.
 pub(crate) fn run_helper(args: &[String]) -> Option<std::process::ExitCode> {
+    if crate::standalone_pilot::ACTIVE {
+        return None;
+    }
     if let Some(code) = machine_class::run_cli(args) {
         return Some(code);
     }
@@ -730,6 +758,9 @@ pub(crate) fn run_helper(args: &[String]) -> Option<std::process::ExitCode> {
             picker::run();
             Some(std::process::ExitCode::SUCCESS)
         }
+        Some(folder_com::CHECK_ARG) if crate::standalone_pilot::ACTIVE => {
+            Some(std::process::ExitCode::FAILURE)
+        }
         Some(folder_com::CHECK_ARG) => Some(folder_com::check_cli()),
         _ => None,
     }
@@ -739,6 +770,9 @@ pub(crate) fn run_helper(args: &[String]) -> Option<std::process::ExitCode> {
 /// list (#319), and clipboard formats nobody asked for yet are made now, or they die with
 /// Arke.
 pub(crate) fn before_quit() {
+    if crate::standalone_pilot::ACTIVE {
+        return;
+    }
     folder_visit::end_all();
     fileops::render_clipboard_on_quit();
     // Remote items (virtual files) can't be read without Arke, so they are taken off instead.
@@ -750,6 +784,9 @@ pub(crate) fn before_quit() {
 /// the clipboard meanwhile don't wait for a process in the background (#1888). Doesn't wait;
 /// nothing to do if Arke put no files on the clipboard.
 pub(crate) fn before_background() {
+    if crate::standalone_pilot::ACTIVE {
+        return;
+    }
     fileops::render_clipboard_in_background();
 }
 
@@ -1184,10 +1221,16 @@ fn handler_string(path: &Path, what: windows::Win32::UI::Shell::ASSOCSTR) -> Opt
 
 impl Shell for WinShell {
     fn quick_access_pinned(&self) -> Option<Vec<PathBuf>> {
+        if crate::standalone_pilot::ACTIVE {
+            return None;
+        }
         quick_access::read_pins()
     }
 
     fn drives_now(&self) -> Option<Vec<(PathBuf, u32)>> {
+        if crate::standalone_pilot::ACTIVE {
+            return Some(Vec::new());
+        }
         arke_platform::windows::drives_now()
     }
 
@@ -1196,6 +1239,16 @@ impl Shell for WinShell {
         reason = "the sidebar's places listed top to bottom"
     )]
     fn load_places(&self) -> Vec<Place> {
+        if crate::standalone_pilot::ACTIVE {
+            return crate::standalone_pilot::fixture_root()
+                .into_iter()
+                .map(|path| Place {
+                    label: "Pilot fixtures".into(),
+                    path,
+                    kind: PlaceKind::Folder(KnownFolder::Profile),
+                })
+                .collect();
+        }
         debug_assert!(
             !arke_core::fs::is_ui_thread(),
             "load_places must not run on the UI thread"
@@ -1362,6 +1415,9 @@ impl Shell for WinShell {
         reason = "one ShellExecuteEx call and what it is handed, step by step, timed"
     )]
     fn open(&self, path: &Path, sort: Option<arke_core::SortSpec>) -> Result<(), ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         debug_assert!(
             !arke_core::fs::is_ui_thread(),
             "open must not run on the UI thread"
@@ -1501,6 +1557,9 @@ impl Shell for WinShell {
     }
 
     fn opens_with_arke(&self, path: &Path) -> bool {
+        if crate::standalone_pilot::ACTIVE {
+            return false;
+        }
         // "Open with › Arke" (or "Always") makes the type's program `Applications\arke.exe`'s
         // command; a type Windows opens with anything else names another program, or none. By
         // name: another copy of Arke (an older install, a portable one) hands the file to this
@@ -1514,6 +1573,9 @@ impl Shell for WinShell {
     }
 
     fn opens_as_folder(&self, path: &Path) -> bool {
+        if crate::standalone_pilot::ACTIVE {
+            return false;
+        }
         arke_core::takeover::archive_opens_as_folder(
             handler_progid(path).as_deref(),
             handler_exe(path).as_deref(),
@@ -1525,6 +1587,12 @@ impl Shell for WinShell {
         paths: &[PathBuf],
         sort: Option<arke_core::SortSpec>,
     ) -> Vec<(PathBuf, ShellError)> {
+        if crate::standalone_pilot::ACTIVE {
+            return paths
+                .iter()
+                .map(|path| (path.clone(), ShellError::Unsupported))
+                .collect();
+        }
         debug_assert!(
             !arke_core::fs::is_ui_thread(),
             "open_many must not run on the UI thread"
@@ -1619,6 +1687,9 @@ impl Shell for WinShell {
     }
 
     fn file_op(&self, op: &FileOp, owner: Option<WindowRef>) -> Result<OpOutcome, ShellError> {
+        if !pilot_file_op_allowed(op) {
+            return Err(ShellError::Unsupported);
+        }
         debug_assert!(
             !arke_core::fs::is_ui_thread(),
             "file_op must not run on the UI thread"
@@ -1631,6 +1702,9 @@ impl Shell for WinShell {
         op: &FileOp,
         owner: Option<WindowRef>,
     ) -> (Result<OpOutcome, ShellError>, Option<crate::shell::Undo>) {
+        if !pilot_file_op_allowed(op) {
+            return (Err(ShellError::Unsupported), None);
+        }
         debug_assert!(
             !arke_core::fs::is_ui_thread(),
             "file_op must not run on the UI thread"
@@ -1664,6 +1738,9 @@ impl Shell for WinShell {
         owner: Option<WindowRef>,
         progress: &std::sync::Arc<crate::shell::OpProgress>,
     ) -> (Result<OpOutcome, ShellError>, Option<crate::shell::Undo>) {
+        if !pilot_file_op_allowed(op) {
+            return (Err(ShellError::Unsupported), None);
+        }
         debug_assert!(
             !arke_core::fs::is_ui_thread(),
             "file_op must not run on the UI thread"
@@ -1679,6 +1756,9 @@ impl Shell for WinShell {
         owner: Option<WindowRef>,
         progress: &std::sync::Arc<crate::shell::OpProgress>,
     ) -> (Result<OpOutcome, ShellError>, Option<crate::shell::Undo>) {
+        if !pilot_settled_allowed(op) {
+            return (Err(ShellError::Unsupported), None);
+        }
         debug_assert!(
             !arke_core::fs::is_ui_thread(),
             "file_op must not run on the UI thread"
@@ -1689,6 +1769,9 @@ impl Shell for WinShell {
     }
 
     fn can_elevate(&self, paths: &[PathBuf]) -> bool {
+        if crate::standalone_pilot::ENABLED {
+            return false;
+        }
         // An Arke already running as administrator (UAC off, the built-in Administrator) has
         // nothing more to ask for.
         static UNELEVATED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -1716,6 +1799,9 @@ impl Shell for WinShell {
             !arke_core::fs::is_ui_thread(),
             "file_op_elevated must not run on the UI thread"
         );
+        if crate::standalone_pilot::ENABLED {
+            return Err(ShellError::Unsupported);
+        }
         fileops::perform_elevated(op, owner, progress).map_err(ShellError::from)
     }
 
@@ -1749,6 +1835,9 @@ impl Shell for WinShell {
             !arke_core::fs::is_ui_thread(),
             "grant_folder_access must not run on the UI thread"
         );
+        if crate::standalone_pilot::ENABLED {
+            return Err(ShellError::Unsupported);
+        }
         folder_continue::grant(path)
     }
 
@@ -1759,6 +1848,9 @@ impl Shell for WinShell {
         image: Option<&crate::shell::DragImage>,
         after_lost_press: bool,
     ) -> Result<crate::shell::DragOutEnd, ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         let _modal = modal_drag();
         fileops::drag_out(paths, offers, image, after_lost_press)
             .map(|outcome| match outcome {
@@ -1772,6 +1864,9 @@ impl Shell for WinShell {
         &self,
         items: &[crate::shell::RecycledItem],
     ) -> Result<crate::shell::RecycleIds, ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         fileops::recycle_ids(items).map_err(ShellError::from)
     }
@@ -1782,6 +1877,9 @@ impl Shell for WinShell {
         image: Option<&crate::shell::DragImage>,
         after_lost_press: bool,
     ) -> Result<crate::shell::DragOutEnd, ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         let _modal = modal_drag();
         fileops::drag_out_recycled(ids, image, after_lost_press)
             .map(|outcome| match outcome {
@@ -1825,6 +1923,9 @@ impl Shell for WinShell {
         undo: &crate::shell::Undo,
         owner: Option<WindowRef>,
     ) -> Result<OpOutcome, ShellError> {
+        if !pilot_undo_allowed(undo) {
+            return Err(ShellError::Unsupported);
+        }
         debug_assert!(
             !arke_core::fs::is_ui_thread(),
             "undo must not run on the UI thread"
@@ -1838,6 +1939,9 @@ impl Shell for WinShell {
         owner: Option<WindowRef>,
         progress: &std::sync::Arc<crate::shell::OpProgress>,
     ) -> Result<OpOutcome, ShellError> {
+        if !pilot_undo_allowed(undo) {
+            return Err(ShellError::Unsupported);
+        }
         debug_assert!(
             !arke_core::fs::is_ui_thread(),
             "undo must not run on the UI thread"
@@ -1846,11 +1950,17 @@ impl Shell for WinShell {
     }
 
     fn recycle_bin_watch_dirs(&self) -> Vec<PathBuf> {
+        if crate::standalone_pilot::ACTIVE {
+            return Vec::new();
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         crate::platform::windows::recycle::watch_dirs()
     }
 
     fn recycle_bin_holds_any(&self) -> bool {
+        if crate::standalone_pilot::ACTIVE {
+            return false;
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         crate::platform::windows::recycle::holds_any()
     }
@@ -1859,6 +1969,9 @@ impl Shell for WinShell {
         &self,
         found: &mut dyn FnMut(Vec<crate::shell::RecycledItem>) -> bool,
     ) -> Result<usize, ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Ok(0);
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         crate::platform::windows::recycle::list_each(found).map_err(ShellError::from)
     }
@@ -1868,6 +1981,9 @@ impl Shell for WinShell {
         items: &[crate::shell::RecycledItem],
         owner: Option<WindowRef>,
     ) -> Result<OpOutcome, ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         let back = items
             .iter()
@@ -1892,16 +2008,25 @@ impl Shell for WinShell {
         items: &[crate::shell::RecycledItem],
         progress: &crate::shell::OpProgress,
     ) -> Result<OpOutcome, ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         fileops::purge_recycled(items, progress).map_err(ShellError::from)
     }
 
     fn set_clipboard_files(&self, files: &ClipboardFiles) -> Result<u32, ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         fileops::set_clipboard_files(files).map_err(ShellError::from)
     }
 
     fn clipboard_files(&self) -> Result<Option<(ClipboardFiles, u32)>, ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Ok(None);
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         fileops::clipboard_files().map_err(ShellError::from)
     }
@@ -1909,6 +2034,9 @@ impl Shell for WinShell {
     fn clipboard_virtual_files(
         &self,
     ) -> Result<Option<crate::platform::windows::virtual_drop::VirtualDrop>, ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Ok(None);
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         crate::platform::windows::virtual_drop::clipboard_virtual_files().map_err(ShellError::from)
     }
@@ -1917,11 +2045,17 @@ impl Shell for WinShell {
         &self,
         items: &Arc<crate::remote_shell::RemoteItems>,
     ) -> Result<u32, ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         remote_clip::set_clipboard(items)
     }
 
     fn clipboard_is_remote(&self, seq: u32) -> bool {
+        if crate::standalone_pilot::ACTIVE {
+            return false;
+        }
         remote_clip::clipboard_is(seq)
     }
 
@@ -1932,6 +2066,9 @@ impl Shell for WinShell {
         after_lost_press: bool,
         copies: &flume::Sender<crate::remote_shell::DropCopy>,
     ) -> Result<crate::shell::DragOutEnd, ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         let outcome = remote_clip::drag_out(items, image, after_lost_press, copies)?;
         Ok(match outcome {
             Some(fileops::DragOutcome::Returned) => crate::shell::DragOutEnd::Returned,
@@ -1940,27 +2077,45 @@ impl Shell for WinShell {
     }
 
     fn clear_clipboard_if(&self, seq: u32) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         fileops::clear_clipboard_if(seq);
     }
 
     fn clipboard_seq(&self) -> u32 {
+        if crate::standalone_pilot::ACTIVE {
+            return 0;
+        }
         fileops::clipboard_seq()
     }
 
     fn clipboard_has_files(&self) -> bool {
+        if crate::standalone_pilot::ACTIVE {
+            return false;
+        }
         fileops::clipboard_has_files()
     }
 
     fn clipboard_has_paths(&self) -> bool {
+        if crate::standalone_pilot::ACTIVE {
+            return false;
+        }
         fileops::clipboard_has_paths()
     }
 
     fn clipboard_has_data(&self) -> bool {
+        if crate::standalone_pilot::ACTIVE {
+            return false;
+        }
         fileops::clipboard_has_data()
     }
 
     fn clipboard_data(&self) -> Result<Option<crate::shell::ClipboardData>, ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Ok(None);
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         fileops::clipboard_data().map_err(ShellError::from)
     }
@@ -1980,16 +2135,25 @@ impl Shell for WinShell {
     }
 
     fn file_icon(&self, path: &Path, size: u32) -> Option<arke_core::thumbs::Thumbnail> {
+        if crate::standalone_pilot::ACTIVE {
+            return None;
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         crate::platform::windows::icons::file_icon(path, size)
     }
 
     fn file_icon_again(&self, path: &Path, size: u32) -> Option<arke_core::thumbs::Thumbnail> {
+        if crate::standalone_pilot::ACTIVE {
+            return None;
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         crate::platform::windows::icons::file_icon_again(path, size)
     }
 
     fn type_icon(&self, ext: &str, px: u32) -> Option<arke_core::thumbs::Thumbnail> {
+        if crate::standalone_pilot::ACTIVE {
+            return None;
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         crate::platform::windows::dragimage::registered_type_icon(ext, px)
     }
@@ -1999,6 +2163,9 @@ impl Shell for WinShell {
         of: &crate::shell::SystemIcon,
         px: u32,
     ) -> Option<arke_core::thumbs::Thumbnail> {
+        if crate::standalone_pilot::ACTIVE {
+            return None;
+        }
         use arke_platform::windows::system_icons as icons;
 
         use crate::shell::SystemIcon;
@@ -2015,6 +2182,9 @@ impl Shell for WinShell {
     }
 
     fn app_icon(&self, ext: &str, px: u32) -> Option<arke_core::thumbs::Thumbnail> {
+        if crate::standalone_pilot::ACTIVE {
+            return None;
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         crate::platform::windows::icons::default_app_icon(ext, px)
     }
@@ -2024,12 +2194,18 @@ impl Shell for WinShell {
         path: &Path,
         max_side: u32,
     ) -> Result<Option<arke_core::thumbs::Thumbnail>, ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         crate::thumb_host::video_thumbnail(path, max_side)
             .map_err(|e| ShellError::Host(e.to_string()))
     }
 
     fn cloud_thumbnail(&self, path: &Path, max_side: u32) -> Result<CloudThumb, ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         static LOGGED: arke_core::once::Seen = arke_core::once::Seen::new();
         debug_assert!(!arke_core::fs::is_ui_thread());
         // OneDrive makes an online-only file's thumbnail from its server, as File Explorer shows
@@ -2056,11 +2232,17 @@ impl Shell for WinShell {
         &self,
         path: &Path,
     ) -> Result<Option<arke_core::media_info::MediaDetails>, ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         crate::thumb_host::media_details(path).map_err(|e| ShellError::Host(e.to_string()))
     }
 
     fn open_video(&self, path: &Path, max: (u32, u32)) -> Option<crate::video_host::VideoSession> {
+        if crate::standalone_pilot::ACTIVE {
+            return None;
+        }
         // An unknown adapter (no window has rendered yet) makes the host report an error, and
         // Quick Look shows the poster frame.
         let adapter = gpui_windows::adapter_luid().unwrap_or(0);
@@ -2073,6 +2255,9 @@ impl Shell for WinShell {
         index: i32,
         px: u32,
     ) -> Option<arke_core::thumbs::Thumbnail> {
+        if crate::standalone_pilot::ACTIVE {
+            return None;
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         crate::platform::windows::icons::resource_icon(path, index, px)
     }
@@ -2083,11 +2268,17 @@ impl Shell for WinShell {
         background: bool,
         extended: bool,
     ) -> Result<crate::shell::ShellMenu, ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         crate::shell_host::query(paths, background, extended)
     }
 
     fn shell_menu_prefetch(&self) -> bool {
+        if crate::standalone_pilot::ACTIVE {
+            return false;
+        }
         crate::shell_host::isolated()
     }
 
@@ -2098,6 +2289,9 @@ impl Shell for WinShell {
         client_point: (i32, i32),
         owner: Option<WindowRef>,
     ) -> Result<(), ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         crate::shell_host::invoke(session, id, client_point, owner)
     }
@@ -2108,6 +2302,9 @@ impl Shell for WinShell {
         title: &str,
         owner: Option<WindowRef>,
     ) -> Result<(), ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         let owner = owner.ok_or(ShellError::Unsupported)?;
         arke_platform::windows::share::share(files, title, owner).map_err(ShellError::from)
     }
@@ -2117,12 +2314,18 @@ impl Shell for WinShell {
     }
 
     fn network_shared(&self, folder: &Path) -> Option<bool> {
+        if crate::standalone_pilot::ACTIVE {
+            return None;
+        }
         use arke_platform::windows::network_share;
         let here = !arke_core::fs::is_network_path(folder) && network_share::can_share();
         here.then(|| network_share::is_shared(folder))
     }
 
     fn share_on_network(&self, folder: &Path, owner: Option<WindowRef>) -> Result<(), ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         arke_platform::windows::network_share::share_folder(folder, owner).map_err(ShellError::from)
     }
 
@@ -2131,6 +2334,9 @@ impl Shell for WinShell {
         session: u64,
         index: u32,
     ) -> Result<Vec<crate::shell::ShellMenuEntry>, ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         crate::shell_host::fill_submenu(session, index)
     }
@@ -2174,11 +2380,17 @@ impl Shell for WinShell {
     }
 
     fn new_file_types(&self) -> crate::shell::NewTypes {
+        if crate::standalone_pilot::ACTIVE {
+            return crate::shell::NewTypes::default();
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         crate::platform::windows::shell_new::types()
     }
 
     fn fill_new_file(&self, path: &Path, fill: &crate::shell::NewFill) -> Result<(), ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         crate::platform::windows::shell_new::fill(path, fill).map_err(ShellError::Io)
     }
@@ -2188,6 +2400,9 @@ impl Shell for WinShell {
         paths: &[PathBuf],
         background: bool,
     ) -> Result<Vec<crate::shell::MenuHandler>, ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Ok(Vec::new());
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         crate::shell_host::menu_handlers(paths, background)
     }
@@ -2200,6 +2415,9 @@ impl Shell for WinShell {
         handler: &crate::shell::MenuHandler,
         group: u64,
     ) -> Result<(crate::shell::ShellMenu, std::time::Duration), ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         crate::shell_host::query_handler(paths, background, extended, handler, group)
     }
@@ -2208,6 +2426,9 @@ impl Shell for WinShell {
         &self,
         folder: &Path,
     ) -> Result<Vec<crate::shell::MenuHandler>, ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Ok(Vec::new());
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         crate::shell_host::drop_menu_handlers(folder)
     }
@@ -2219,11 +2440,17 @@ impl Shell for WinShell {
         handler: &crate::shell::MenuHandler,
         group: u64,
     ) -> Result<(crate::shell::ShellMenu, std::time::Duration), ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         crate::shell_host::query_drop_handler(paths, folder, handler, group)
     }
 
     fn set_clipboard_text(&self, text: &str) -> Result<(), ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         fileops::set_clipboard_text(text).map_err(ShellError::from)
     }
@@ -2239,6 +2466,9 @@ impl Shell for WinShell {
     }
 
     fn recent_files_enabled(&self) -> bool {
+        if crate::standalone_pilot::ACTIVE {
+            return false;
+        }
         use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
         const EXPLORER: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer";
         const POLICIES: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
@@ -2259,6 +2489,9 @@ impl Shell for WinShell {
     }
 
     fn recent_files(&self, limit: usize) -> Vec<crate::home::RecentFile> {
+        if crate::standalone_pilot::ACTIVE {
+            return Vec::new();
+        }
         use windows::Win32::UI::Shell::FOLDERID_Recent;
         debug_assert!(
             !arke_core::fs::is_ui_thread(),
@@ -2300,6 +2533,9 @@ impl Shell for WinShell {
     }
 
     fn recent_items_paths(&self) -> Option<(PathBuf, PathBuf)> {
+        if crate::standalone_pilot::ACTIVE {
+            return None;
+        }
         use windows::Win32::UI::Shell::FOLDERID_Recent;
         /// File Explorer's own jump list, which holds Quick Access's pinned and frequent folders
         /// (its AppID's hash names the file).
@@ -2315,6 +2551,9 @@ impl Shell for WinShell {
     }
 
     fn remove_recent_file(&self, path: &Path) -> Result<(), ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         use windows::Win32::UI::Shell::FOLDERID_Recent;
         debug_assert!(
             !arke_core::fs::is_ui_thread(),
@@ -2362,6 +2601,9 @@ impl Shell for WinShell {
     }
 
     fn format_drive(&self, root: &Path, owner: Option<WindowRef>) -> Result<(), ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         use windows::Win32::UI::Shell::{SHFMT_ID_DEFAULT, SHFMT_OPT_NONE, SHFormatDrive};
         debug_assert!(!arke_core::fs::is_ui_thread());
         // The drive number: 0 for A:, 2 for C:.
@@ -2379,6 +2621,9 @@ impl Shell for WinShell {
     }
 
     fn disk_cleanup(&self, root: &Path) -> Result<(), ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         let letter = root
             .to_string_lossy()
             .chars()
@@ -2429,6 +2674,9 @@ impl Shell for WinShell {
     }
 
     fn run_path_verb(&self, path: &Path, verb: &str) -> Result<(), ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         debug_assert!(
             !arke_core::fs::is_ui_thread(),
             "run_path_verb must not run on the UI thread"
@@ -2442,6 +2690,9 @@ impl Shell for WinShell {
     }
 
     fn run_disc_default(&self, root: &Path) -> Result<bool, ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         debug_assert!(
             !arke_core::fs::is_ui_thread(),
             "run_disc_default must not run on the UI thread"
@@ -2460,6 +2711,9 @@ impl Shell for WinShell {
     }
 
     fn unlock_drive(&self, root: &Path) -> Result<bool, ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         use std::time::{Duration, Instant};
         /// How long Arke waits for the unlock dialog's work to show, and how often it looks.
         const WAIT: Duration = Duration::from_secs(180);
@@ -2487,6 +2741,9 @@ impl Shell for WinShell {
     }
 
     fn eject_drive(&self, root: &Path) -> Result<(), ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         debug_assert!(
             !arke_core::fs::is_ui_thread(),
             "eject_drive must not run on the UI thread"
@@ -2498,6 +2755,9 @@ impl Shell for WinShell {
     }
 
     fn eject_with_windows(&self, root: &Path) -> Result<(), ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         debug_assert!(
             !arke_core::fs::is_ui_thread(),
             "eject_with_windows must not run on the UI thread"
@@ -2511,6 +2771,9 @@ impl Shell for WinShell {
     }
 
     fn choose_app(&self, path: &Path, owner: Option<WindowRef>) -> Result<(), ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         debug_assert!(
             !arke_core::fs::is_ui_thread(),
             "choose_app must not run on the UI thread"
@@ -2549,6 +2812,9 @@ impl Shell for WinShell {
     }
 
     fn type_apps(&self, path: &Path, icon_px: u32) -> Vec<crate::shell::TypeApp> {
+        if crate::standalone_pilot::ACTIVE {
+            return Vec::new();
+        }
         debug_assert!(
             !arke_core::fs::is_ui_thread(),
             "type_apps must not run on the UI thread"
@@ -2578,6 +2844,9 @@ impl Shell for WinShell {
         id: &str,
         sort: Option<arke_core::SortSpec>,
     ) -> Result<bool, ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         debug_assert!(
             !arke_core::fs::is_ui_thread(),
             "open_with_type_app must not run on the UI thread"
@@ -2587,6 +2856,9 @@ impl Shell for WinShell {
     }
 
     fn set_default_app(&self, path: &Path, owner: Option<WindowRef>) -> Result<(), ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         debug_assert!(
             !arke_core::fs::is_ui_thread(),
             "set_default_app must not run on the UI thread"
@@ -2611,6 +2883,9 @@ impl Shell for WinShell {
     }
 
     fn open_terminal(&self, dir: &Path) -> Result<(), ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         use std::os::windows::process::CommandExt;
         // Console programs get their own window (debug builds of Arke have a console).
         const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
@@ -2634,6 +2909,9 @@ impl Shell for WinShell {
     }
 
     fn run_in(&self, command_line: &str, dir: &Path) -> Result<(), ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         debug_assert!(
             !arke_core::fs::is_ui_thread(),
             "run_in must not run on the UI thread"
@@ -2660,6 +2938,9 @@ impl Shell for WinShell {
     }
 
     fn run_program(&self, program: &Path, args: &std::ffi::OsStr) -> Result<(), ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         use std::os::windows::process::CommandExt as _;
         debug_assert!(
             !arke_core::fs::is_ui_thread(),
@@ -2677,10 +2958,16 @@ impl Shell for WinShell {
         args: &std::ffi::OsStr,
         dir: &Path,
     ) -> Result<(), ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         run_command::run(program, args, dir).map_err(ShellError::from)
     }
 
     fn run_with_files(&self, program: &Path, files: &[PathBuf]) -> Result<(), ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         debug_assert!(
             !arke_core::fs::is_ui_thread(),
             "run_with_files must not run on the UI thread"
@@ -2689,6 +2976,9 @@ impl Shell for WinShell {
     }
 
     fn write_pipe(&self, pipe: &str, line: &str) -> Result<(), ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         debug_assert!(
             !arke_core::fs::is_ui_thread(),
             "write_pipe must not run on the UI thread"
@@ -2707,26 +2997,41 @@ impl Shell for WinShell {
     }
 
     fn shortcut_target(&self, path: &Path) -> Option<(PathBuf, bool)> {
+        if crate::standalone_pilot::ACTIVE {
+            return None;
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         read_shortcut(path)
     }
 
     fn shortcut_record(&self, path: &Path) -> Option<(PathBuf, Option<bool>)> {
+        if crate::standalone_pilot::ACTIVE {
+            return None;
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         read_shortcut_record(path)
     }
 
     fn program_version(&self, path: &Path) -> Option<crate::shell::ProgramVersion> {
+        if crate::standalone_pilot::ACTIVE {
+            return None;
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         arke_platform::windows::program_version::read(path)
     }
 
     fn kept_tags(&self, path: &Path) -> Vec<crate::shell::Mark> {
+        if crate::standalone_pilot::ACTIVE {
+            return Vec::new();
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         arke_platform::windows::tag_mark::read(path)
     }
 
     fn keep_tags(&self, path: &Path, now: &[crate::shell::Mark], ours: &dyn Fn(&str) -> bool) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         if let Err(err) = arke_platform::windows::tag_mark::write(path, now, ours) {
             log::debug!("tags aren't kept with the item itself: {err}");
@@ -2734,16 +3039,25 @@ impl Shell for WinShell {
     }
 
     fn file_id(&self, path: &Path) -> Option<crate::shell::FileId> {
+        if crate::standalone_pilot::ACTIVE {
+            return None;
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         arke_platform::windows::tag_mark::file_id(path)
     }
 
     fn locate(&self, id: crate::shell::FileId, last: &Path) -> crate::shell::Whereabouts {
+        if crate::standalone_pilot::ACTIVE {
+            return crate::shell::Whereabouts::Unknown;
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         arke_platform::windows::tag_mark::locate(id, last)
     }
 
     fn mark_sources(&self) -> Vec<crate::shell::MarkSource> {
+        if crate::standalone_pilot::ACTIVE {
+            return Vec::new();
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         overlay_host::sources()
     }
@@ -2755,6 +3069,9 @@ impl Shell for WinShell {
         items: &[(std::sync::Arc<str>, u32)],
         px: u32,
     ) -> crate::shell::MarksAnswer {
+        if crate::standalone_pilot::ACTIVE {
+            return crate::shell::MarksAnswer::Off;
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         let items: Vec<(PathBuf, u32)> = items
             .iter()
@@ -2764,12 +3081,18 @@ impl Shell for WinShell {
     }
 
     fn follow_marks(&self, dir: &Path, heard: Box<dyn Fn() + Send>) -> Option<Box<dyn Send>> {
+        if crate::standalone_pilot::ACTIVE {
+            return None;
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         let following = arke_platform::windows::overlays::follow(dir, heard)?;
         Some(Box::new(following))
     }
 
     fn file_details(&self, path: &Path) -> crate::shell::FileDetails {
+        if crate::standalone_pilot::ACTIVE && !crate::standalone_pilot::allowed_fixture_path(path) {
+            return crate::shell::FileDetails::default();
+        }
         use std::os::windows::fs::MetadataExt;
         debug_assert!(!arke_core::fs::is_ui_thread());
         let Ok(meta) = std::fs::symlink_metadata(path) else {
@@ -2789,6 +3112,9 @@ impl Shell for WinShell {
     }
 
     fn set_attributes(&self, paths: &[PathBuf], set: u32, clear: u32) -> Result<(), ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         use windows::Win32::Storage::FileSystem::{
             FILE_FLAGS_AND_ATTRIBUTES, GetFileAttributesW, INVALID_FILE_ATTRIBUTES,
             SetFileAttributesW,
@@ -2820,6 +3146,9 @@ impl Shell for WinShell {
     }
 
     fn unblock(&self, path: &Path) -> Result<(), ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         Ok(std::fs::remove_file(zone_stream(path))?)
     }
@@ -2900,6 +3229,9 @@ impl Shell for WinShell {
         sources: &[PathBuf],
         dest: &Path,
     ) -> Result<Vec<PathBuf>, ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         debug_assert!(
             !arke_core::fs::is_ui_thread(),
             "create_shortcuts on the UI thread"
@@ -2923,6 +3255,9 @@ impl Shell for WinShell {
     }
 
     fn add_to_start(&self, sources: &[PathBuf]) -> Result<Vec<PathBuf>, ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         debug_assert!(
             !arke_core::fs::is_ui_thread(),
             "add_to_start on the UI thread"
@@ -2932,6 +3267,9 @@ impl Shell for WinShell {
     }
 
     fn set_cloud_pin(&self, paths: &[PathBuf], pin: CloudPin) -> Result<(), ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         use windows::Win32::Foundation::GENERIC_ACCESS_RIGHTS;
         use windows::Win32::Storage::CloudFilters::{
             CF_PIN_STATE_PINNED, CF_PIN_STATE_UNPINNED, CF_PIN_STATE_UNSPECIFIED,
@@ -3029,12 +3367,18 @@ impl Shell for WinShell {
     }
 
     fn reveal_in_explorer(&self, path: &Path, select: bool) -> Result<(), ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         Ok(crate::platform::windows::takeover::reveal_in_explorer(
             path, select,
         )?)
     }
 
     fn hand_drive_to_explorer(&self, root: &Path) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         crate::platform::windows::takeover::hand_drive_to_explorer(root);
     }
 
@@ -3043,10 +3387,16 @@ impl Shell for WinShell {
     }
 
     fn open_namespace_in_explorer(&self, target: &str) -> Result<(), ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         Ok(crate::platform::windows::takeover::open_namespace_in_explorer(target)?)
     }
 
     fn net_probe(&self) -> Option<std::sync::Arc<dyn arke_core::net::NetProbe>> {
+        if crate::standalone_pilot::ACTIVE {
+            return None;
+        }
         Some(std::sync::Arc::new(
             crate::platform::windows::net::WinNetProbe,
         ))
@@ -3072,16 +3422,25 @@ impl Shell for WinShell {
     }
 
     fn net_connect(&self, request: &crate::shell::NetConnect) -> Result<Option<u32>, ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         Ok(crate::platform::windows::net::connect(request)?)
     }
 
     fn net_disconnect(&self, drive: &Path) -> Result<(), ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         Ok(crate::platform::windows::net::disconnect(drive)?)
     }
 
     fn add_network_location(&self, share: &Path) -> Result<(), ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         let root = known_folder(&FOLDERID_NetHood).ok_or(ShellError::Unsupported)?;
         make_network_location(&root, &network_location_name(share), share, |lnk, share| {
@@ -3091,10 +3450,16 @@ impl Shell for WinShell {
     }
 
     fn map_drive_dialog(&self, owner: Option<WindowRef>) -> Result<bool, ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         Ok(crate::platform::windows::net::drive_dialog(owner, true)?)
     }
 
     fn disconnect_drive_dialog(&self, owner: Option<WindowRef>) -> Result<bool, ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         Ok(crate::platform::windows::net::drive_dialog(owner, false)?)
     }
 
@@ -3103,6 +3468,9 @@ impl Shell for WinShell {
         request: &crate::shell::PickRequest,
         owner: Option<WindowRef>,
     ) -> Result<Option<PathBuf>, ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Ok(None);
+        }
         crate::platform::windows::picker::pick(request, owner).map_err(ShellError::from)
     }
 
@@ -3112,6 +3480,9 @@ impl Shell for WinShell {
         page: u32,
         max: (u32, u32),
     ) -> Result<crate::shell::PdfRender, ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         crate::platform::windows::pdf::render_page(path, page, max)
             .map_err(ShellError::from)
             // What a preview finds out, the thumbnails need not ask again.
@@ -3127,12 +3498,18 @@ impl Shell for WinShell {
         path: &Path,
         max_side: u32,
     ) -> Result<Option<arke_core::thumbs::Thumbnail>, ShellError> {
+        if crate::standalone_pilot::ACTIVE {
+            return Err(ShellError::Unsupported);
+        }
         debug_assert!(!arke_core::fs::is_ui_thread());
         crate::thumb_host::pdf_thumbnail(path, max_side)
             .map_err(|e| ShellError::Host(e.to_string()))
     }
 
     fn cloud_scan(&self, dir: &Path, items: &[std::sync::Arc<str>]) -> crate::shell::CloudScan {
+        if crate::standalone_pilot::ACTIVE {
+            return crate::shell::CloudScan::default();
+        }
         crate::platform::windows::cloud::scan(dir, items)
     }
 
@@ -3141,6 +3518,9 @@ impl Shell for WinShell {
         dir: &Path,
         plain: Vec<std::sync::Arc<str>>,
     ) -> (Vec<std::sync::Arc<str>>, Vec<std::sync::Arc<str>>) {
+        if crate::standalone_pilot::ACTIVE {
+            return (Vec::new(), Vec::new());
+        }
         crate::platform::windows::cloud::verify(dir, plain)
     }
 
@@ -3149,15 +3529,22 @@ impl Shell for WinShell {
         dir: &Path,
         items: &[(std::sync::Arc<str>, bool)],
     ) -> Vec<(std::sync::Arc<str>, arke_core::entry::CloudSync)> {
+        if crate::standalone_pilot::ACTIVE {
+            return Vec::new();
+        }
         crate::platform::windows::cloud::item_states(dir, items)
     }
 
     fn folder_visit(&self, slot: u64, visit: Option<crate::shell::FolderVisit>) {
-        crate::platform::windows::folder_visit::visit(slot, visit);
+        if !crate::standalone_pilot::ENABLED {
+            crate::platform::windows::folder_visit::visit(slot, visit);
+        }
     }
 
     fn folder_revisit(&self, slot: u64) {
-        crate::platform::windows::folder_visit::revisit(slot);
+        if !crate::standalone_pilot::ENABLED {
+            crate::platform::windows::folder_visit::revisit(slot);
+        }
     }
 
     fn beep(&self) {
@@ -3359,6 +3746,9 @@ pub(crate) fn restore_window(window: WindowRef) {
 /// (`open_request::hand_back`). Runs before any other initialization (the folder handler path of
 /// `arke.exe`).
 pub(crate) fn open_in_explorer(target: &str) -> bool {
+    if crate::standalone_pilot::ACTIVE {
+        return false;
+    }
     use windows::Win32::UI::Shell::SEE_MASK_FLAG_NO_UI;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     if target.starts_with("shell:::") && to_explorer::open_named(target) {
@@ -3927,16 +4317,92 @@ fn previous_version_class(path: &Path) -> Option<Vec<u16>> {
     Some(wide(&dotted))
 }
 
+fn pilot_file_op_allowed(op: &FileOp) -> bool {
+    use crate::standalone_pilot as pilot;
+    if !pilot::ACTIVE {
+        return true;
+    }
+    let within = pilot::allowed_fixture_path;
+    let item = pilot::fixture_item_path;
+    let paths_allowed = match op {
+        FileOp::Copy { sources, dest } | FileOp::Move { sources, dest } => {
+            within(dest) && sources.iter().all(|p| item(p))
+        }
+        FileOp::Delete { paths, recycle } => !*recycle && paths.iter().all(|p| item(p)),
+        FileOp::Rename { path, new_name } => {
+            item(path)
+                && arke_core::path::validate_file_name(new_name).is_ok()
+                && pilot::permitted_fixture_name(new_name)
+        }
+        FileOp::RenameMany { items } => items.iter().all(|(p, name)| {
+            item(p)
+                && arke_core::path::validate_file_name(name).is_ok()
+                && pilot::permitted_fixture_name(name)
+        }),
+        FileOp::NewFolder { parent, name } | FileOp::NewFile { parent, name } => {
+            within(parent)
+                && arke_core::path::validate_file_name(name).is_ok()
+                && pilot::permitted_fixture_name(name)
+        }
+    };
+    paths_allowed && pilot::fixture_tree_plain()
+}
+
+fn pilot_settled_allowed(op: &crate::shell::SettledOp) -> bool {
+    use crate::standalone_pilot as pilot;
+    if !pilot::ACTIVE {
+        return true;
+    }
+    let within = pilot::allowed_fixture_path;
+    let item = pilot::fixture_item_path;
+    pilot_file_op_allowed(&op.op)
+        && op.items.iter().all(|placed| {
+            item(&placed.source)
+                && within(&placed.folder)
+                && placed.new_name().is_none_or(|name| {
+                    arke_core::path::validate_file_name(name).is_ok()
+                        && pilot::permitted_fixture_name(name)
+                })
+        })
+        && op.replaced.iter().all(|seen| item(&seen.path))
+        && op.emptied.iter().all(|path| item(path))
+}
+
+fn pilot_undo_allowed(undo: &crate::shell::Undo) -> bool {
+    use crate::standalone_pilot as pilot;
+    if !pilot::ACTIVE {
+        return true;
+    }
+    let within = pilot::allowed_fixture_path;
+    let item = pilot::fixture_item_path;
+    let allowed = match undo {
+        crate::shell::Undo::Remove(_) => false,
+        crate::shell::Undo::PutBack(items) => items.iter().all(|entry| {
+            item(Path::new(&entry.now))
+                && within(&entry.parent)
+                && arke_core::path::validate_file_name(&entry.name).is_ok()
+                && pilot::permitted_fixture_name(&entry.name)
+        }),
+    };
+    allowed && pilot::fixture_tree_plain()
+}
+
 /// Whether a file Arke just opened goes into the Shell's recent documents: not folders and not
 /// shortcuts, which are resolved to their target before opening, and not Arke's own temporary
 /// copies (remote downloads), whose entries would go dead once the cache is pruned.
 fn records_as_recent(path: &Path) -> bool {
+    if crate::standalone_pilot::ACTIVE {
+        return false;
+    }
     !is_lnk(path) && !in_arke_temp(path, &std::env::temp_dir()) && !path.is_dir()
 }
 
 /// Hands `files` to their program in one call (`open_together`) and, when it went, lists them in
 /// Recent items as `open` does. False, with nothing started, when they couldn't go together.
 fn open_group(files: &[PathBuf]) -> bool {
+    if crate::standalone_pilot::ACTIVE {
+        return false;
+    }
     if let Err(error) = open_together::open_together(files) {
         log::debug!("could not open {} files together: {error:?}", files.len());
         return false;
@@ -4278,6 +4744,9 @@ fn total_size(sources: &[PathBuf]) -> Option<u64> {
 /// Replaces the taskbar's jump list with the pinned and the recent folders, and the task that
 /// opens a new window. Call from a background thread.
 pub(crate) fn update_jump_list(pinned: &[PathBuf], recent: &[PathBuf]) -> Result<(), ShellError> {
+    if crate::standalone_pilot::ACTIVE {
+        return Err(ShellError::Unsupported);
+    }
     let labels = jumplist::Labels {
         favorites: &t!("sidebar.favorites"),
         recent: &t!("jumplist.recent"),

@@ -217,6 +217,9 @@ pub(crate) fn pick(json: &str, channel: Channel, current: &Version) -> Option<Re
 
 /// Whether the installer put the running exe where it is (its uninstaller sits next to it).
 pub(crate) fn installed_by_setup() -> bool {
+    if crate::standalone_pilot::ENABLED {
+        return false;
+    }
     static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *FOUND.get_or_init(|| std::env::current_exe().is_ok_and(|exe| setup_install_at(&exe)))
 }
@@ -1177,6 +1180,9 @@ impl PackageManager {
 /// lives; elsewhere a distribution package ([`packaged_by`]). Cached; the first call reads a file,
 /// so `app_main` makes it before the UI thread needs the answer.
 pub(crate) fn package_manager() -> Option<PackageManager> {
+    if crate::standalone_pilot::ENABLED {
+        return None;
+    }
     static FOUND: std::sync::OnceLock<Option<PackageManager>> = std::sync::OnceLock::new();
     *FOUND.get_or_init(|| {
         let exe = std::env::current_exe().ok()?;

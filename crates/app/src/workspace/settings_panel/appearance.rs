@@ -632,6 +632,11 @@ fn background_body(
     window: &Window,
     cx: &mut Context<SettingsPanel>,
 ) -> AnyElement {
+    if crate::standalone_pilot::ACTIVE {
+        return div()
+            .child("Background images are disabled in the disposable pilot.")
+            .into_any_element();
+    }
     let (thumb_w, thumb_h) = BACKDROP_THUMB;
     let input = &page.image_input;
     let field = crate::components::field(input, window, cx).w_full();
@@ -924,6 +929,9 @@ impl SettingsPanel {
     /// Decodes the background image card's thumbnail on a background thread whenever the image
     /// changes (Browse, the path field, the image context menu).
     pub(super) fn sync_backdrop_thumb(&mut self, cx: &mut Context<Self>) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         let wanted = SettingsStore::global(cx)
             .read(cx)
             .settings
@@ -1013,6 +1021,9 @@ impl SettingsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if crate::standalone_pilot::ACTIVE {
+            return;
+        }
         if *event == InputEvent::Changed {
             return;
         }

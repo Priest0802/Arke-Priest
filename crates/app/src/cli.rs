@@ -64,14 +64,22 @@ pub(crate) fn print_version() -> std::process::ExitCode {
         crate::build_info::VERSION,
         crate::build_info::COMMIT,
     ));
+    if crate::standalone_pilot::ACTIVE {
+        crate::bench_index::console::stdout(
+            "standalone-pilot: active (Windows shell integration disabled)\n",
+        );
+    }
     std::process::ExitCode::SUCCESS
 }
 
 fn version_line(version: &str, commit: &str) -> String {
     if commit.is_empty() {
-        format!("arke {version}\n")
+        format!("{} {version}\n", crate::standalone_pilot::COMMAND)
     } else {
-        format!("arke {version} ({commit})\n")
+        format!(
+            "{} {version} ({commit})\n",
+            crate::standalone_pilot::COMMAND
+        )
     }
 }
 

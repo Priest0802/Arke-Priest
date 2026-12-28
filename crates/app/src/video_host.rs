@@ -155,6 +155,9 @@ impl arke_video::host::Player for WindowsPlayer {
 /// for [`IDLE`] nothing is open. Test builds play with a fake player; on Linux the host is
 /// `arke-video-host`, and Arke itself plays nothing.
 pub(crate) fn run() {
+    if crate::standalone_pilot::ACTIVE {
+        return;
+    }
     crate::platform::sys::precise_video_timer();
     #[cfg(all(windows, not(test)))]
     arke_video::host::serve::<WindowsPlayer>(IDLE, arke_video::host::stdout());
@@ -352,6 +355,9 @@ pub(crate) fn open(path: &Path, adapter: u64, max: (u32, u32)) -> VideoSession {
         reports,
         crate::platform::sys::close_shared_handle,
     );
+    if crate::standalone_pilot::ACTIVE {
+        return session;
+    }
     let abandoned = Arc::clone(&session.abandoned);
     let shown = path.display().to_string();
     crate::platform::spawn_thread("video-session", move || {
@@ -665,6 +671,9 @@ fn host_command() -> std::io::Result<Process> {
 }
 
 fn spawn() -> std::io::Result<Host> {
+    if crate::standalone_pilot::ACTIVE {
+        return Err(std::io::ErrorKind::Unsupported.into());
+    }
     if std::env::var_os("ARKE_TEST_HOST_BLOCKED").is_some() {
         return Err(std::io::Error::other("blocked (test)"));
     }

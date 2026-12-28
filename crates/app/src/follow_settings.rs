@@ -92,6 +92,9 @@ pub(crate) fn follow_autostart_setting(
     services: &Services,
     cx: &mut App,
 ) {
+    if crate::standalone_pilot::ACTIVE {
+        return;
+    }
     // Portable mode writes nothing to the system (#345).
     if paths::is_portable() {
         log::info!("portable: no startup shortcut");
@@ -133,6 +136,9 @@ pub(crate) fn follow_start_menu_setting(
     services: &Services,
     cx: &mut App,
 ) {
+    if crate::standalone_pilot::ACTIVE {
+        return;
+    }
     // The installer made its own shortcut and removes it with Arke; the setting is hidden then.
     if update::installed_by_setup() {
         return;
@@ -179,6 +185,9 @@ pub(crate) fn follow_pin_identity(
     services: &Services,
     cx: &mut App,
 ) {
+    if crate::standalone_pilot::ACTIVE {
+        return;
+    }
     let Some(id) = services.shell.taskbar_app_id() else {
         return;
     };
@@ -232,7 +241,7 @@ pub(crate) fn follow_takeover_setting(
     cx: &mut App,
 ) {
     // The first Windows pilot leaves explicit Explorer windows and Win+E to Windows.
-    if cfg!(all(windows, not(test))) {
+    if crate::standalone_pilot::ACTIVE || cfg!(all(windows, not(test))) {
         return;
     }
 
@@ -280,12 +289,15 @@ pub(crate) fn follow_win_e_hook(
     cx: &mut App,
 ) {
     // The first Windows pilot leaves explicit Explorer windows and Win+E to Windows.
-    if cfg!(all(windows, not(test))) {
+    if crate::standalone_pilot::ACTIVE || cfg!(all(windows, not(test))) {
         return;
     }
 
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
+    if crate::standalone_pilot::ENABLED {
+        return;
+    }
     // `ARKE_WIN_E_HOOK` acts as if Windows sent Win+E straight to File Explorer, so the hook can be
     // checked end to end on a PC without that (live checks also set `ARKE_NO_FOLDER_HANDLER`).
     let forced = std::env::var_os("ARKE_WIN_E_HOOK").is_some();
@@ -400,6 +412,9 @@ impl gpui::Global for JumpList {}
 /// before the taskbar button can be right-clicked (Arke is no longer in front then), not at every
 /// folder opened. One background thread handles only the latest request, so changes don't queue.
 pub(crate) fn follow_jump_list(store: &gpui::Entity<settings::SettingsStore>, cx: &mut App) {
+    if crate::standalone_pilot::ACTIVE {
+        return;
+    }
     // The jump list lives in the user's profile; portable mode writes nothing there (#345).
     if paths::is_portable() {
         return;
@@ -422,6 +437,9 @@ pub(crate) fn follow_jump_list(store: &gpui::Entity<settings::SettingsStore>, cx
 /// Gives the jump list the pinned and recent folders, if they changed since it was last given
 /// them. Nothing before the settings are read, or without a jump list (portable mode, tests).
 pub(crate) fn update_jump_list(cx: &mut App) {
+    if crate::standalone_pilot::ACTIVE {
+        return;
+    }
     if !cx.has_global::<JumpList>() {
         return;
     }

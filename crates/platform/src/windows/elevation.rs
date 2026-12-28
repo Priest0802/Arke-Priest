@@ -194,6 +194,12 @@ pub fn is_elevated() -> bool {
     process_elevated(process).unwrap_or(false)
 }
 
+/// Private pilot launch: failure to inspect the token is not permission to proceed.
+pub fn token_is_unelevated() -> bool {
+    // SAFETY: GetCurrentProcess returns a pseudo handle.
+    process_elevated(unsafe { GetCurrentProcess() }) == Some(false)
+}
+
 /// Whether `process`'s token is elevated; `None` when it can't be read.
 fn process_elevated(process: HANDLE) -> Option<bool> {
     let mut token = HANDLE::default();
