@@ -650,7 +650,22 @@ def checked_exe(path: str) -> Path:
 
 
 def run_trial(session: Path, exe: Path, variant: str, name: str, cache: str, index: int,
-              deadline: float, cancel: bool, *, profile_policy: str | None = None) -> dict:
+              deadline: float, cancel: bool, *, profile_policy: str | None = None,
+              coordinated: bool = False) -> dict:
+    # Separate test-only opt-in. No CLI/ordinary smoke or profile calls this.
+    if coordinated:
+        if (os.environ.get("ARKE_BENCH_COORDINATED_CANCEL") != "YES"
+                or os.environ.get(CONFIRM) != "YES"
+                or not cancel or profile_policy not in ("existing", "buffered")
+                or variant not in ("candidate", "baseline") or name != "profile-1024"
+                or cache != "as-generated" or index != 0):
+            raise ValueError("invalid coordinated cancellation scope")
+        import coordinated_cancel_protocol as coordinated_protocol
+        root = require_disposable_windows()
+        if session.parent != root or not re.fullmatch(r"arke-transfer-bench-[a-z0-9_]{8,32}", session.name):
+            raise ValueError("invalid coordinated session")
+        if not stat.S_ISDIR(plain(session).st_mode) or session.resolve(strict=True) != session:
+            raise ValueError("invalid coordinated session")
     if profile_policy is not None:
         if (os.environ.get("ARKE_BENCH_BUFFER_PROFILE") != "YES"
                 or profile_policy not in ("existing", "buffered", "native")
@@ -693,6 +708,9 @@ def run_trial(session: Path, exe: Path, variant: str, name: str, cache: str, ind
         test_name = PROFILE_TEST_NAME
         base["buffer_policy"] = profile_policy
         env["ARKE_BENCH_BUFFER_POLICY"] = profile_policy
+    if coordinated:
+        test_name = coordinated_protocol.TEST_NAME
+        base["kind"] = "coordinated_cancel"
     command = [str(exe), "--exact", test_name,
                "--ignored", "--nocapture", "--test-threads=1"]
     log = session / (trial.name + ".log")
@@ -712,6 +730,17 @@ def run_trial(session: Path, exe: Path, variant: str, name: str, cache: str, ind
             raise ValueError(f"benchmark process exited {child.returncode}")
         if log.stat().st_size > 8 * MIB:
             raise ValueError("benchmark log larger than expected")
+        if coordinated:
+            # Strict separate protocol; no old V3 row can qualify. Any
+            # inconclusive or malformed result retains the owned fixture.
+            metrics = coordinated_protocol.parse(log.read_text(encoding="utf-8", errors="replace"))
+            coordinated_protocol.validate_native(metrics, profile_policy)
+            validate_complete(source, expected, dirs, deadline)
+            extra = validate_profile_cancelled_absence(dest, expected, dirs, deadline)
+            row = {**base, **metrics, **extra, "integrity": True, "cancel_gate": "COORDINATED_PASS"}
+            coordinated_protocol.validate_arm(row, variant, profile_policy)
+            cleanup_fixture(trial, session, nonce, expected, deadline)
+            return row
         metrics = parse_metrics(log.read_text(encoding="utf-8", errors="replace"), test_name=test_name)
         if (metrics.get("backend") != backend or metrics.get("mode") != ("cancel" if cancel else "copy")
                 or metrics.get("bytes") != bytes_total or metrics.get("files") != len(spec)):

@@ -8,6 +8,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use parking_lot::Mutex;
+mod coordination;
+mod coord_runtime;
+use coord_runtime::{Coordinated, COORD_ACTIVE, COORD_WAKE};
+pub(super) use coord_runtime::{coordinate_attempt, coordinate_entry, coordinate_witness};
 use serde::Serialize;
 use windows::Win32::Storage::FileSystem::{COPY_FILE_NO_BUFFERING, COPYFILE_FLAGS};
 
@@ -98,6 +102,7 @@ struct State {
     in_flight: Option<Attempt>,
     next_attempt: u64,
     qualified_cancel_attempt: Option<AttemptToken>,
+    coordination: Option<Coordinated>,
 }
 
 pub(crate) struct Scope { generation: u64 }
@@ -120,6 +125,7 @@ impl Scope {
             in_flight: None,
             next_attempt: 0,
             qualified_cancel_attempt: None,
+            coordination: None,
         });
         ACTIVE.store(true, Ordering::Release);
         Self { generation }
@@ -169,6 +175,7 @@ impl Drop for Scope {
         if guard.as_ref().is_some_and(|state| state.generation == self.generation) {
             ACTIVE.store(false, Ordering::Release);
             *guard = None;
+            if COORD_ACTIVE.swap(false, Ordering::AcqRel) { COORD_WAKE.notify_all(); }
         } else if let Some(state) = guard.as_mut() {
             state.counts.lifecycle_invalid = 1;
         }
@@ -262,6 +269,8 @@ pub(super) fn cancel_callback(context: usize, message_type: i32) {
             }
             attempt.responses += 1;
             state.counts.matched_cancel_callbacks += 1;
+            let token = attempt.token;
+            coord_runtime::coordinate_response(state, token);
             return;
         }
     };
@@ -285,6 +294,7 @@ pub(super) fn call(src: &Path, dst: &Path, token: Option<AttemptToken>, flags: C
         }
         return;
     }
+    coord_runtime::coordinate_return(state, token, result);
     // Only exact return consumes the active record and carries response count.
     let claimed = if let Some(attempt) = state.in_flight.filter(|a| Some(a.token) == token) {
         state.in_flight = None;

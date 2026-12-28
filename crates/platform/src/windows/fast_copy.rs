@@ -1988,6 +1988,7 @@ fn copy_asking(
             chunks.progress.bytes.load(Ordering::Relaxed),
             std::ptr::from_ref(chunks) as usize,
         );
+        buffer_profile::coordinate_attempt(token, chunks);
         let result = unsafe { CopyFile2(&src, &dst, Some(&raw const params)) };
         buffer_profile::call(
             profile_paths.0,
@@ -2021,6 +2022,8 @@ unsafe extern "system" fn on_chunk(
     let message = unsafe { &*message };
     // SAFETY: as the function's contract says, `context` points to the call's `Chunks`.
     let chunks = unsafe { &*context.cast::<Chunks<'_>>() };
+    #[cfg(test)]
+    buffer_profile::coordinate_entry(chunks, message.Type.0);
     chunks.progress.wait_if_paused();
     if chunks.progress.cancel.load(Ordering::Relaxed) {
         #[cfg(test)]
@@ -2036,6 +2039,8 @@ unsafe extern "system" fn on_chunk(
         let added = now - chunks.sent.replace(now);
         chunks.progress.bytes.fetch_add(added, Ordering::Relaxed);
         chunks.progress.add_work_done(added);
+        #[cfg(test)]
+        buffer_profile::coordinate_witness(chunks, added);
     }
     COPYFILE2_PROGRESS_CONTINUE
 }

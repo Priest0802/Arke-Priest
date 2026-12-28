@@ -185,3 +185,60 @@ fn measure_buffer_policy() {
         "api_plus_flush_seconds": flush.map(|seconds| elapsed + seconds),
     }));
 }
+
+// Separate ignored native-contract experiment; same source/destination
+// constraints, no ordinary profile metrics, no flush or throughput.
+#[test]
+#[ignore = "explicit non-elevated disposable coordinated native cancellation correctness only"]
+#[expect(clippy::print_stdout, reason = "private fixed protocol result")]
+fn measure_coordinated_cancel() {
+    assert_eq!(std::env::var("ARKE_BENCH_COORDINATED_CANCEL").as_deref(), Ok("YES"));
+    assert_eq!(std::env::var("ARKE_BENCH_BUFFER_PROFILE").as_deref(), Ok("YES"));
+    assert_eq!(std::env::var("ARKE_BENCH_MODE").as_deref(), Ok("cancel"));
+    assert_eq!(std::env::var("ARKE_BENCH_ENGINE").as_deref(), Ok("arke"));
+    assert!(non_elevated(), "verified non-elevated token required");
+    let (source, dest, bytes, files) = fixture();
+    assert!(same_ntfs(&source, &dest), "same local NTFS volume required");
+    assert!(files == 1 && bytes == 1024 * MIB);
+    let src_file = source.join("large-1024m.bin");
+    let dst_file = dest.join("source").join("large-1024m.bin");
+    assert_eq!(fs::read_dir(&source).expect("source").count(), 1);
+    let meta = plain(&src_file);
+    assert!(meta.is_file() && meta.len() == bytes);
+    let requested = std::env::var("ARKE_BENCH_BUFFER_POLICY").expect("profile policy");
+    assert!(matches!(requested.as_str(), "existing" | "buffered"));
+    let progress = OpProgress::default();
+    fast_copy::set_enabled(true);
+    let started = Instant::now();
+    let scope = policy::Scope::begin_coordinated(&src_file, &dst_file, requested == "buffered", &progress, bytes, started);
+    let (result, end) = std::thread::scope(|threads| {
+        let requester = threads.spawn(|| scope.coordinate_request(&progress));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            super::super::perform_tracked(
+                &FileOp::Copy { sources: vec![source], dest: dest.clone() }, None, &progress,
+            ).0
+        }));
+        let end = Instant::now();
+        scope.coordinate_ended();
+        requester.join().expect("coordinated requester");
+        (result.unwrap_or_else(|err| std::panic::resume_unwind(err)), end)
+    });
+    let counts = scope.counts();
+    let evidence = scope.coordination_record();
+    drop(scope);
+    let outcome = match result {
+        Ok(OpOutcome::Done) => "done",
+        Ok(OpOutcome::Cancelled) => "cancelled",
+        Err(_) => "error",
+    };
+    let end_ns = u64::try_from(end.duration_since(started).as_nanos()).unwrap_or(u64::MAX);
+    // Do not report ordinary timing/CPU/memory, raw errors or paths.
+    // Private protocol includes conservative correctness clock evidence only.
+    println!("ARKE_COORDINATED_CANCEL_V1 {}", json!({
+        "schema": 1, "classification": "COORDINATED_NATIVE_CANCELLATION_ONLY",
+        "backend": "arke", "mode": "coordinated_cancel", "outcome": outcome,
+        "bytes": bytes, "files": files, "buffer_policy": requested,
+        "engine_paths": progress.log.paths(), "copyfile2": counts,
+        "coordination": evidence, "end_ns": end_ns,
+    }));
+}
