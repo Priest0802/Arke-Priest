@@ -1,0 +1,343 @@
+# One isolated hosted regression only; never deploys, runs product UI, publishes or uploads binaries.
+name: Athena two generic fixes native regression 221e66a
+
+on:
+  push:
+    branches:
+      - athena/generic-two-fixes-regression-221e66a-v2
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    if: github.repository == 'Priest0802/Arke-Priest' && github.ref == 'refs/heads/athena/generic-two-fixes-regression-221e66a-v2' && github.event.created == true && toJSON(github.event.created) == 'true' && github.run_attempt == 1 && github.event_name == 'push' && github.event.repository.private == false && toJSON(github.event.repository.private) == 'false' && github.event.deleted == false && toJSON(github.event.deleted) == 'false' && github.event.before == '0000000000000000000000000000000000000000'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld
+      ARKE_CHANNEL: dev
+      ARKE_RELEASES_REPO: ""
+      ARKE_BENCH_DISPOSABLE_VM: "NO"
+      ARKE_BENCH_BUFFER_PROFILE: "NO"
+      ARKE_HOSTED_STANDARD_OPT_IN: "NO"
+      ARKE_PROFILE_CANCEL_OPT_IN: "NO"
+      ARKE_PROFILE_POSTVERIFY_FIXTURE_OPT_IN: "NO"
+      ARKE_BENCH_COORDINATED_CANCEL: "NO"
+      ARKE_COORDINATED_CANCEL_OPT_IN: "NO"
+    steps:
+      - name: Checkout only exact pushed reviewed source without credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # previously verified v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify, compile library test harness, discover and run only 25 exact isolated tests
+        shell: python
+        run: |
+          """Exact app libtest selection adapted from prior reviewed Cargo artifact proof."""
+          import json
+          from pathlib import Path
+          import re
+          import stat
+          import tempfile
+          import hashlib
+          import os
+          import subprocess
+          import struct
+
+          def req(ok):
+              if not ok:
+                  raise ValueError("proof rejected")
+
+          def pairs(items):
+              d={}
+              for k,v in items:
+                  req(k not in d); d[k]=v
+              return d
+
+          def loads(s):
+              return json.loads(s,object_pairs_hook=pairs,parse_constant=lambda _: (_ for _ in ()).throw(ValueError("constant")))
+
+          def plain(p, directory=False):
+              i=p.lstat()
+              req(not (getattr(i,"st_file_attributes",0)&0x400))
+              req(stat.S_ISDIR(i.st_mode) if directory else stat.S_ISREG(i.st_mode))
+              return p
+
+          def read(p,limit):
+              plain(p); req(p.stat().st_size<=limit)
+              with p.open("rb") as f: b=f.read(limit+1)
+              req(len(b)<=limit)
+              return b.decode("utf-8")
+
+          def exact_exe(p,root):
+              req(p.is_absolute() and root.is_absolute() and "\r" not in str(p) and "\n" not in str(p))
+              rel=p.relative_to(root)
+              req(rel.parts and ".." not in rel.parts)
+              for d in reversed(root.parents): plain(d,True)
+              plain(root,True)
+              d=root
+              for part in rel.parts[:-1]: d=plain(d/part,True)
+              plain(p)
+              req(p.resolve(strict=True)==p and root.resolve(strict=True)==root)
+              req(re.fullmatch(r"arke_app-[a-z0-9]+\.exe",p.name))
+              return p
+
+          def target_shape(t):
+              req(type(t) is dict and type(t.get("name")) is str and type(t.get("src_path")) is str)
+              for k in ("kind","crate_types"):
+                  req(type(t.get(k)) is list and t[k] and all(type(x) is str for x in t[k]))
+              return t
+
+          def select(meta,events,root,source,exit_code):
+              req(type(meta) is dict and type(meta.get("packages")) is list and all(type(p) is dict for p in meta["packages"]))
+              pkgs=[p for p in meta["packages"] if p.get("name")=="arke-app"]
+              req(len(pkgs)==1)
+              pkg=pkgs[0]
+              req(type(pkg.get("id")) is str and type(pkg.get("manifest_path")) is str and
+                  Path(pkg["manifest_path"])==source/"crates/app/Cargo.toml" and type(pkg.get("targets")) is list)
+              targets=[t for t in map(target_shape,pkg["targets"]) if t["name"]=="arke_app" and t["kind"]==["lib"]]
+              req(len(targets)==1 and Path(targets[0]["src_path"])==source/"crates/app/src/lib.rs")
+              expected=targets[0]; found=[]; finished=[]; codes=set(); errors=0
+              req(type(events) is list and len(events)<=30000)
+              for i,e in enumerate(events):
+                  req(type(e) is dict and not finished)
+                  reason=e.get("reason")
+                  if reason=="compiler-artifact":
+                      req(type(e.get("package_id")) is str and type(e.get("manifest_path")) is str
+                          and type(e.get("profile")) is dict and type(e["profile"].get("test")) is bool
+                          and type(e.get("filenames")) is list and all(type(f) is str for f in e["filenames"])
+                          and type(e.get("fresh")) is bool and "executable" in e
+                          and (e["executable"] is None or type(e["executable"]) is str))
+                      t=target_shape(e.get("target"))
+                      if e["package_id"]==pkg["id"] and t["name"]=="arke_app" and e["profile"]["test"]:
+                          req(Path(e["manifest_path"])==Path(pkg["manifest_path"]) and
+                              all(t[k]==expected[k] for k in ("kind","crate_types")) and
+                              Path(t["src_path"])==Path(expected["src_path"]) and type(e["executable"]) is str)
+                          p=Path(e["executable"]);req(p in [Path(f) for f in e["filenames"]]);found.append(p)
+                  elif reason=="compiler-message":
+                      req(type(e.get("package_id")) is str); target_shape(e.get("target"))
+                      m=e.get("message");req(type(m) is dict and type(m.get("level")) is str)
+                      if m["level"]=="error":
+                          errors+=1;c=m.get("code")
+                          if type(c) is dict and type(c.get("code")) is str and re.fullmatch(r"E[0-9]{4}",c["code"]): codes.add(c["code"])
+                  elif reason=="build-script-executed":
+                      req(type(e.get("package_id")) is str and type(e.get("out_dir")) is str
+                          and all(type(e.get(k)) is list for k in ("linked_libs","linked_paths","cfgs","env")))
+                  elif reason=="build-finished":
+                      req(type(e.get("success")) is bool and i==len(events)-1);finished.append(e["success"])
+                  else: raise ValueError("event")
+              if exit_code:
+                  req(not finished or finished==[False])
+                  return None,("CARGO_FAILED_CODES "+",".join(sorted(codes)[:16]) if codes else "CARGO_FAILED_NO_CODE")
+              req(finished==[True] and errors==0 and len(found)==1)
+              return exact_exe(found[0],root),"CARGO_PROOF_PASS"
+
+          # Frozen native Windows test roster by exact reviewed source.
+          PREFIXES = {
+              "op_queue::tests::": (
+                  "a_claim_holds_each_item_once_in_order",
+                  "claim_dedup_preserves_previous_keys_and_first_occurrence_order",
+                  "a_running_copy_fills_the_folders_it_makes",
+                  "same_drive_waits_other_drives_run",
+                  "later_jobs_keep_their_place_in_line",
+                  "pause_holds_everything_and_the_setting_off_runs_side_by_side",
+                  "light_jobs_on_a_busy_drive_dont_wait",
+                  "jobs_on_the_same_items_wait_for_each_other",
+                  "a_paused_job_lets_the_next_transfer_on_its_drive_start",
+                  "claims_follow_the_operation",
+                  "a_transfer_is_small_by_what_it_holds",
+                  "bounded_size_probe_stops_at_limits_and_cancel",
+                  "a_cancelled_waiter_stuck_sizing_is_let_go",
+                  "a_copy_is_measured_only_when_it_would_wait",
+                  "a_queued_job_starts_when_the_first_finishes_and_can_be_cancelled",
+                  "a_stuck_job_let_go_lets_the_next_one_start",
+                  "pausing_a_running_job_lets_the_next_one_start",
+                  "waiting_jobs_know_their_place_in_line",
+                  "paused_jobs_wait_until_resumed",
+              ),
+              "explorer::dnd::hold::tests::": (
+                  "temp_files_are_held_and_others_left",
+                  "a_new_folder_is_never_one_that_was_there",
+                  "files_still_coming_are_waited_for",
+                  "cancel_ends_the_wait",
+                  "a_short_copy_is_no_success",
+                  "drops_from_elsewhere_are_untouched",
+              ),
+          }
+          SOURCE_COMMIT = "78f5db768d2f8a0ff713fc461b61e23383db2b04" # local provenance only
+          SOURCE_TREE = "221e66a071d81dadfcbf8cee1af6cddf3fcd22ad"
+          BASE = "2de1f609ef5d36c3f3476fec4f1af8c7a0a2aa29"
+          BASE_TREE = "7c1e42516d484d0594637a3ea6d20f6590797351"
+          REF = "refs/heads/athena/generic-two-fixes-regression-221e66a-v2"
+          WF = ".github/workflows/athena-generic-two-fixes-regression-221e66a.yml"
+          LOCK = "d3f8dd1f491422087e52ad159a3880fa70a5cb4b38c2adde11e0ece43e9e7253"
+          HOLD = "13bccc53314dd838d636585df739bbd8a70ba365d5e9dc5fe20665399b99c44a"
+          QUEUE = "4e9c114bd4f7e1f30007506b2de196202681a9fcbea2180f544f89ef6fe7dee6"
+          def sha(p):
+              plain(p)
+              with p.open("rb") as f:
+                  return hashlib.file_digest(f,"sha256").hexdigest()
+          def run(args, source, env, timeout=60):
+              return subprocess.run(args,cwd=source,env=env,capture_output=True,timeout=timeout,check=False)
+          def checked(args,source,env,timeout=60):
+              r=run(args,source,env,timeout)
+              req(r.returncode==0)
+              req(len(r.stdout)<=16<<20)
+              return r.stdout.decode("utf-8").replace("\r\n","\n")
+          def attest(source,env,proof_root):
+              def git(*args,e=env): return checked(["git",*args],source,e).strip()
+              head=git("rev-parse","HEAD")
+              req(head==env["GITHUB_SHA"] and re.fullmatch(r"[a-f0-9]{40}",head))
+              req(git("rev-list","--parents","-n","1","HEAD")==head+" "+BASE)
+              req(git("rev-parse","HEAD^")==BASE and git("rev-parse","HEAD^^{tree}")==BASE_TREE)
+              # Public parent is the exact reviewed integrated baseline, not a local-only
+              # intermediate commit. Attest exactly two changed source files + sole workflow.
+              req(git("diff-tree","--no-commit-id","--name-status","-r","HEAD^","HEAD").splitlines()==[
+                  f"A\t{WF}","M\tcrates/app/src/explorer/dnd/hold.rs","M\tcrates/app/src/op_queue.rs"])
+              # Read HEAD into a fresh alternate index outside the checkout. Remove only
+              # the sole workflow from that temporary index (never actual working tree/index).
+              # The resulting tree must reproduce the independently reviewed generic source.
+              plain(proof_root,True)
+              idx_root=Path(tempfile.mkdtemp(prefix="source-attest-",dir=proof_root)).resolve(strict=True)
+              plain(idx_root,True)
+              index=idx_root/"index"
+              req(not index.exists())
+              proof_env=dict(env,GIT_INDEX_FILE=str(index))
+              git("read-tree","HEAD",e=proof_env)
+              git("update-index","--force-remove","--",WF,e=proof_env)
+              req(git("write-tree",e=proof_env)==SOURCE_TREE)
+              head_tree=git("ls-tree","-r","HEAD").splitlines()
+              source_tree=git("ls-tree","-r",SOURCE_TREE).splitlines()
+              kept=[l for l in head_tree if l.split("\t",1)[-1]!=WF]
+              req(len(kept)+1==len(head_tree) and kept==source_tree)
+              req(not git("status","--porcelain=v1","--untracked-files=all"))
+              req(sha(source/"Cargo.lock")==LOCK)
+              req(sha(source/"crates/app/src/explorer/dnd/hold.rs")==HOLD)
+              req(sha(source/"crates/app/src/op_queue.rs")==QUEUE)
+              req(re.search(r'^channel\s*=\s*"1\.100\.0"\s*$',read(source/"rust-toolchain.toml",4096),re.M))
+              return head
+
+          NO_OPT_INS=("ARKE_BENCH_DISPOSABLE_VM","ARKE_BENCH_BUFFER_PROFILE",
+                      "ARKE_HOSTED_STANDARD_OPT_IN","ARKE_PROFILE_CANCEL_OPT_IN",
+                      "ARKE_PROFILE_POSTVERIFY_FIXTURE_OPT_IN","ARKE_BENCH_COORDINATED_CANCEL",
+                      "ARKE_COORDINATED_CANCEL_OPT_IN")
+
+          def event_guard(env,event):
+              req(all(env.get(k)=="NO" for k in NO_OPT_INS))
+              req(type(env.get("GITHUB_SHA")) is str and re.fullmatch(r"[a-f0-9]{40}",env["GITHUB_SHA"]))
+              req(env.get("RUNNER_OS")=="Windows" and env.get("RUNNER_ARCH")=="X64" and env.get("RUNNER_ENVIRONMENT")=="github-hosted")
+              req(env.get("GITHUB_REPOSITORY")=="Priest0802/Arke-Priest" and env.get("GITHUB_REF")==REF and env.get("GITHUB_RUN_ATTEMPT")=="1" and env.get("GITHUB_EVENT_NAME")=="push")
+              req(type(event) is dict and type(event.get("repository")) is dict)
+              req(event["repository"].get("private") is False and event["repository"].get("full_name")=="Priest0802/Arke-Priest")
+              req(event.get("created") is True and event.get("deleted") is False and event.get("before")=="0"*40 and event.get("ref")==REF and event.get("after")==env.get("GITHUB_SHA"))
+          def parse_list(s,prefix,expected):
+              names=[]; summary=None
+              for line in s.splitlines():
+                  if not line.strip(): continue
+                  m=re.fullmatch(r"([A-Za-z0-9_:]+): test",line)
+                  if m:
+                      req(summary is None and m.group(1).startswith(prefix))
+                      names.append(m.group(1));continue
+                  m=re.fullmatch(r"(\d+) tests?, (\d+) benchmarks?",line)
+                  req(m is not None and summary is None)
+                  summary=(int(m.group(1)),int(m.group(2)))
+              req(len(names)==len(expected) and len(names)==len(set(names)) and set(names)==set(expected))
+              req(summary is None or summary==(len(expected),0))
+              return names
+
+          def parse_pass(s,name):
+              lines=[l for l in s.splitlines() if l.strip()]
+              req(len(lines)==3 and lines[0]=="running 1 test")
+              req(lines[1]==f"test {name} ... ok")
+              req(re.fullmatch(r"test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; \d+ filtered out(?:; finished in \d+(?:\.\d+)?s)?",lines[2]) is not None)
+
+          def pe_x64(p):
+              plain(p)
+              with p.open("rb") as f:
+                  h=f.read(64)
+                  req(len(h)==64 and h[:2]==b"MZ")
+                  off=struct.unpack_from("<I",h,60)[0]
+                  req(64<=off<=1<<20)
+                  f.seek(off)
+                  h=f.read(6)
+                  req(len(h)==6 and h[:4]==b"PE\0\0" and struct.unpack_from("<H",h,4)[0]==0x8664)
+
+          def main():
+              stage="runner"
+              try:
+                  env=dict(os.environ)
+                  req(os.name=="nt")
+                  event=loads(read(Path(env["GITHUB_EVENT_PATH"]),4<<20))
+                  event_guard(env,event)
+                  source=Path(env["GITHUB_WORKSPACE"]).resolve(strict=True)
+                  temp=Path(env["RUNNER_TEMP"]).resolve(strict=True)
+                  plain(temp,True)
+                  root=Path(tempfile.mkdtemp(prefix="arke-two-fixes-native-",dir=temp)).resolve(strict=True)
+                  plain(root,True)
+                  target=root/"target"
+                  stage="source-attestation"
+                  head=attest(source,env,root)
+                  print("SOURCE_ATTESTED",head,SOURCE_TREE,flush=True)
+                  stage="toolchain"
+                  r=run(["rustup","toolchain","install","1.100.0","--profile","minimal","--target","x86_64-pc-windows-msvc"],source,env,timeout=300)
+                  req(r.returncode==0)
+                  rust=checked(["rustc","+1.100.0","--version","--verbose"],source,env)
+                  cargo=checked(["cargo","+1.100.0","--version"],source,env)
+                  req(re.match(r"^rustc 1\.100\.0 ",rust) and re.search(r"(?m)^host: x86_64-pc-windows-msvc$",rust))
+                  req(re.match(r"^cargo 1\.100\.0 ",cargo))
+                  print("TOOLCHAIN_1.100.0_WINDOWS_X64_PASS",flush=True)
+                  stage="metadata"
+                  meta=loads(checked(["cargo","+1.100.0","metadata","--locked","--no-deps","--format-version","1"],source,env,timeout=120))
+                  stage="compile-libtest"
+                  events_path=root/"cargo-events.jsonl"
+                  stderr_path=root/"cargo-stderr.txt"
+                  with events_path.open("xb") as events_out,stderr_path.open("xb") as stderr_out:
+                      r=subprocess.run(["cargo","+1.100.0","test","--locked","--target","x86_64-pc-windows-msvc","-p","arke-app","--lib","--no-run","--jobs","2","--target-dir",str(target),"--message-format=json","--color","never"],cwd=source,env=env,stdout=events_out,stderr=stderr_out,timeout=1800,check=False)
+                  print("CARGO_EXIT",r.returncode,flush=True)
+                  stage="cargo-artifact-proof"
+                  lines=read(events_path,64<<20).splitlines()
+                  req(all(0<len(l)<=8<<20 for l in lines))
+                  exe,status=select(meta,[loads(l) for l in lines],target,source,r.returncode)
+                  print(status,flush=True)
+                  req(exe is not None and r.returncode==0)
+                  pe_x64(exe)
+                  digest=sha(exe)
+                  print("LIBTEST_X64_SHA256",digest,flush=True)
+                  stage="discovery"
+                  # Discovery uses one isolated scratch TEMP and no test executes here.
+                  discover=Path(tempfile.mkdtemp(prefix="discover-",dir=root))
+                  de=dict(env,TEMP=str(discover),TMP=str(discover))
+                  for prefix,suffixes in PREFIXES.items():
+                      names=tuple(prefix+n for n in suffixes)
+                      r=run([str(exe),prefix,"--list","--format=terse"],source,de,timeout=60)
+                      req(r.returncode==0 and not r.stderr and len(r.stdout)<=64<<10)
+                      parse_list(r.stdout.decode("utf-8"),prefix,names)
+                      print("DISCOVERY_PASS",prefix,len(names),flush=True)
+                  stage="exact-isolated-tests"
+                  count=0
+                  for prefix,suffixes in PREFIXES.items():
+                      for suffix in suffixes:
+                          name=prefix+suffix
+                          stage="test:"+name
+                          req(sha(exe)==digest)
+                          scratch=Path(tempfile.mkdtemp(prefix="case-",dir=root))
+                          test_env=dict(env,TEMP=str(scratch),TMP=str(scratch))
+                          r=run([str(exe),name,"--exact","--test-threads=1","--format=pretty","--color=never"],source,test_env,timeout=90)
+                          req(r.returncode==0 and not r.stderr and len(r.stdout)<=64<<10)
+                          parse_pass(r.stdout.decode("utf-8"),name)
+                          print("PASS",name,flush=True)
+                          count+=1
+                  stage="post-attestation"
+                  req(count==25 and attest(source,env,root)==head and sha(exe)==digest)
+                  print("TARGETED_NATIVE_REGRESSION_PASS",count,"of 25; no other tests",flush=True)
+                  return 0
+              except (OSError,ValueError,TypeError,KeyError,OverflowError,RecursionError,AttributeError,subprocess.TimeoutExpired):
+                  # Only fixed stage labels/test names from the reviewed source. No raw paths,
+                  # environment, free-form compiler or guest text and no binary upload.
+                  print("TARGETED_NATIVE_REGRESSION_STOP",stage,flush=True)
+                  return 1
+
+          if __name__=="__main__": raise SystemExit(main())
